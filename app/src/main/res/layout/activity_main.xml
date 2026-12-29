@@ -33,14 +33,14 @@
                 style="?attr/materialButtonOutlinedStyle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Horizontal (Chão)" />
+                android:text="Plano Horizontal" />
 
             <Button
                 android:id="@+id/btnVertical"
                 style="?attr/materialButtonOutlinedStyle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Vertical (Parede)" />
+                android:text="Plano Vertical" />
         </com.google.android.material.button.MaterialButtonToggleGroup>
 
         <Button
