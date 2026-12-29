@@ -1,6 +1,7 @@
 package com.projeto.zdraw
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -12,31 +13,31 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.net.Uri
-import android.opengl.GLES11Ext
-import android.opengl.GLES20
-import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Size
+import android.view.GestureDetector
+import android.view.MotionEvent
 import android.view.Surface
+import android.view.View
 import android.view.WindowManager
 import android.widget.SeekBar
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import com.google.ar.core.Anchor
 import com.google.ar.core.ArCoreApk
+import com.google.ar.core.Config
+import com.google.ar.core.Plane
+import com.google.ar.core.TrackingState
 import com.google.ar.core.exceptions.UnavailableException
 import com.projeto.zdraw.ar.ArSessionManager
+import com.projeto.zdraw.ar.OverlayRenderer
 import com.projeto.zdraw.ar.SurfaceMode
 import com.projeto.zdraw.databinding.ActivityOverlayBinding
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.nio.FloatBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import javax.microedition.khronos.egl.EGLConfig
-import javax.microedition.khronos.opengles.GL10
 
 class OverlayActivity : AppCompatActivity() {
 
@@ -50,11 +51,19 @@ class OverlayActivity : AppCompatActivity() {
     private lateinit var binding: ActivityOverlayBinding
     private lateinit var arManager: ArSessionManager
 
+    private lateinit var leftRenderer: OverlayRenderer
+    private lateinit var rightRenderer: OverlayRenderer
+
     private var imageUri: Uri? = null
     private var imageName: String = "imagem"
     private var surfaceMode: SurfaceMode = SurfaceMode.HORIZONTAL
     private var isLocked: Boolean = false
     private var arReady: Boolean = false
+
+    private var activeAnchor: Anchor? = null
+    private val anchorMatrix = FloatArray(16)
+    private val viewMatrix = FloatArray(16)
+    private val projMatrix = FloatArray(16)
 
     private val sharedTextureId = AtomicInteger(-1)
     private val hasNewFallbackFrame = AtomicBoolean(false)
@@ -66,6 +75,8 @@ class OverlayActivity : AppCompatActivity() {
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var fallbackSurfaceTexture: SurfaceTexture? = null
+
+    private lateinit var gestureDetector: GestureDetector
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,11 +96,181 @@ class OverlayActivity : AppCompatActivity() {
 
         arManager.setSurfaceMode(surfaceMode)
 
+        setupRenderers()
+        setupTouchAnchorGesture()
         loadOverlayBitmap()
-        setupGlViews()
         setupControls()
         applyLockStateToControls()
         updateInfoText()
+    }
+
+    private fun setupRenderers() {
+        leftRenderer = OverlayRenderer(
+            onTextureCreated = { texId ->
+                if (sharedTextureId.compareAndSet(-1, texId)) {
+                    runOnUiThread { attachTextureToArOrFallback() }
+                }
+            },
+            onFrameStep = { stepFrame() }
+        ).apply {
+            isRightEye = false
+            overlayAlpha = binding.seekOpacity.progress / 100f
+            overlayScale = (binding.seekScale.progress / 100f).coerceIn(0.3f, 2.5f)
+        }
+
+        rightRenderer = OverlayRenderer(
+            onTextureCreated = { texId ->
+                if (sharedTextureId.compareAndSet(-1, texId)) {
+                    runOnUiThread { attachTextureToArOrFallback() }
+                }
+            },
+            onFrameStep = { stepFrame() }
+        ).apply {
+            isRightEye = true
+            overlayAlpha = binding.seekOpacity.progress / 100f
+            overlayScale = (binding.seekScale.progress / 100f).coerceIn(0.3f, 2.5f)
+        }
+
+        binding.glSurfaceLeft.apply {
+            setEGLContextClientVersion(2)
+            preserveEGLContextOnPause = true
+            setRenderer(leftRenderer)
+            renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        }
+
+        binding.glSurfaceRight.apply {
+            setEGLContextClientVersion(2)
+            preserveEGLContextOnPause = true
+            setRenderer(rightRenderer)
+            renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        }
+    }
+
+    private fun stepFrame() {
+        synchronized(frameLock) {
+            val now = System.currentTimeMillis()
+            if (now - lastUpdateMs < 16L) return@synchronized
+            lastUpdateMs = now
+
+            if (arReady) {
+                val session = arManager.session ?: return@synchronized
+                runCatching {
+                    val frame = session.update()
+                    val camera = frame.camera
+                    if (camera.trackingState == TrackingState.TRACKING) {
+                        camera.getViewMatrix(viewMatrix, 0)
+                        val displayWidth = binding.root.width.coerceAtLeast(1)
+                        val displayHeight = binding.root.height.coerceAtLeast(1)
+                        camera.getProjectionMatrix(projMatrix, 0, 0.1f, 100f)
+
+                        val anchor = activeAnchor
+                        val anchored = anchor != null && anchor.trackingState == TrackingState.TRACKING
+                        if (anchored) {
+                            anchor!!.pose.toMatrix(anchorMatrix, 0)
+                        }
+
+                        leftRenderer.updateArMatrices(
+                            anchorModelMatrix = if (anchored) anchorMatrix else null,
+                            cameraViewMatrix = viewMatrix,
+                            cameraProjMatrix = projMatrix,
+                            anchored = anchored
+                        )
+                        rightRenderer.updateArMatrices(
+                            anchorModelMatrix = if (anchored) anchorMatrix else null,
+                            cameraViewMatrix = viewMatrix,
+                            cameraProjMatrix = projMatrix,
+                            anchored = anchored
+                        )
+                    }
+                }
+            } else if (hasNewFallbackFrame.compareAndSet(true, false)) {
+                runCatching { fallbackSurfaceTexture?.updateTexImage() }
+            }
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupTouchAnchorGesture() {
+        gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                if (isLocked) {
+                    Toast.makeText(
+                        this@OverlayActivity,
+                        "Desbloqueie para reposicionar a âncora no papel",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return true
+                }
+                if (!arReady) {
+                    Toast.makeText(
+                        this@OverlayActivity,
+                        "Ancoragem 3D requer ARCore ativo (em fallback 2D)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return true
+                }
+                placeAnchorAt(e.x, e.y)
+                return true
+            }
+        })
+
+        val touchListener = View.OnTouchListener { _, event ->
+            gestureDetector.onTouchEvent(event)
+            true
+        }
+        binding.glSurfaceLeft.setOnTouchListener(touchListener)
+        binding.glSurfaceRight.setOnTouchListener(touchListener)
+    }
+
+    private fun placeAnchorAt(screenX: Float, screenY: Float) {
+        val session = arManager.session ?: return
+        synchronized(frameLock) {
+            runCatching {
+                val frame = session.update()
+                if (frame.camera.trackingState != TrackingState.TRACKING) return@runCatching
+
+                val hits = frame.hitTest(screenX, screenY)
+                val targetHit = hits.firstOrNull { hit ->
+                    val trackable = hit.trackable
+                    if (trackable is Plane && trackable.trackingState == TrackingState.TRACKING) {
+                        when (surfaceMode) {
+                            SurfaceMode.HORIZONTAL ->
+                                trackable.type == Plane.Type.HORIZONTAL_UPWARD_ONLY ||
+                                    trackable.type == Plane.Type.HORIZONTAL_DOWNWARD_ONLY
+                            SurfaceMode.VERTICAL ->
+                                trackable.type == Plane.Type.VERTICAL
+                        }
+                    } else {
+                        false
+                    }
+                } ?: hits.firstOrNull { it.trackable is Plane }
+
+                if (targetHit == null) {
+                    runOnUiThread {
+                        Toast.makeText(
+                            this,
+                            "Nenhum plano detetado — mova o telemóvel sobre a folha",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    return@runCatching
+                }
+
+                activeAnchor?.detach()
+                activeAnchor = targetHit.createAnchor()
+                isLocked = true
+
+                runOnUiThread {
+                    applyLockStateToControls()
+                    updateInfoText()
+                    Toast.makeText(
+                        this,
+                        "Desenho ancorado e travado no plano",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
     }
 
     private fun loadOverlayBitmap() {
@@ -105,38 +286,14 @@ class OverlayActivity : AppCompatActivity() {
             return
         }
 
+        // Esconde os ImageView 2D quando houver ancoragem 3D; mantém como apoio visual no fallback
         binding.ivOverlayLeft.setImageBitmap(bitmap)
         binding.ivOverlayRight.setImageBitmap(bitmap)
-    }
+        binding.ivOverlayLeft.visibility = View.GONE
+        binding.ivOverlayRight.visibility = View.GONE
 
-    private fun setupGlViews() {
-        val renderer = CameraBackgroundRenderer(
-            onTextureCreated = { texId ->
-                if (sharedTextureId.compareAndSet(-1, texId)) {
-                    runOnUiThread { attachTextureToArOrFallback() }
-                }
-            },
-            onFrameStep = {
-                synchronized(frameLock) {
-                    val now = System.currentTimeMillis()
-                    if (now - lastUpdateMs < 16L) return@synchronized
-                    lastUpdateMs = now
-
-                    if (arReady) {
-                        runCatching { arManager.session?.update() }
-                    } else if (hasNewFallbackFrame.compareAndSet(true, false)) {
-                        runCatching { fallbackSurfaceTexture?.updateTexImage() }
-                    }
-                }
-            }
-        )
-
-        listOf(binding.glSurfaceLeft, binding.glSurfaceRight).forEach { glView ->
-            glView.setEGLContextClientVersion(2)
-            glView.preserveEGLContextOnPause = true
-            glView.setRenderer(renderer)
-            glView.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
-        }
+        leftRenderer.setOverlayBitmap(bitmap)
+        rightRenderer.setOverlayBitmap(bitmap)
     }
 
     private fun setupControls() {
@@ -147,11 +304,15 @@ class OverlayActivity : AppCompatActivity() {
         binding.btnToggleLockOverlay.setOnClickListener {
             if (!isLocked) {
                 isLocked = true
-                Toast.makeText(this, "Escala e posição travadas", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Escala e âncora travadas", Toast.LENGTH_SHORT).show()
             } else {
+                activeAnchor?.detach()
+                activeAnchor = null
                 arManager.unlockAnchor()
                 isLocked = false
-                Toast.makeText(this, "Desbloqueado — ajuste liberado", Toast.LENGTH_SHORT).show()
+                leftRenderer.updateArMatrices(null, null, null, anchored = false)
+                rightRenderer.updateArMatrices(null, null, null, anchored = false)
+                Toast.makeText(this, "Desbloqueado — toque no plano para ancorar", Toast.LENGTH_SHORT).show()
             }
             applyLockStateToControls()
             updateInfoText()
@@ -160,6 +321,8 @@ class OverlayActivity : AppCompatActivity() {
         binding.seekOpacity.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 val alpha = (progress / 100f).coerceIn(0.05f, 1.0f)
+                leftRenderer.overlayAlpha = alpha
+                rightRenderer.overlayAlpha = alpha
                 binding.ivOverlayLeft.alpha = alpha
                 binding.ivOverlayRight.alpha = alpha
             }
@@ -172,6 +335,8 @@ class OverlayActivity : AppCompatActivity() {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (isLocked) return
                 val scale = (progress / 100f).coerceIn(0.3f, 2.5f)
+                leftRenderer.overlayScale = scale
+                rightRenderer.overlayScale = scale
                 binding.ivOverlayLeft.scaleX = scale
                 binding.ivOverlayLeft.scaleY = scale
                 binding.ivOverlayRight.scaleX = scale
@@ -189,9 +354,10 @@ class OverlayActivity : AppCompatActivity() {
     }
 
     private fun updateInfoText() {
+        val anchorLabel = if (activeAnchor != null) "ANCORADO" else "SEM ÂNCORA"
         val lockLabel = if (isLocked) "TRAVADO" else "LIVRE"
         val arLabel = if (arReady) "ARCore OK" else "Camera2 SBS"
-        binding.tvOverlayInfo.text = "SBS | $arLabel | ${surfaceMode.name} | $lockLabel | $imageName"
+        binding.tvOverlayInfo.text = "SBS | $arLabel | $anchorLabel | $lockLabel | $imageName"
         binding.btnToggleLockOverlay.text = if (isLocked) "Desbloquear" else "Bloquear"
     }
 
@@ -214,6 +380,14 @@ class OverlayActivity : AppCompatActivity() {
             val installStatus = ArCoreApk.getInstance().requestInstall(this, true)
             if (installStatus == ArCoreApk.InstallStatus.INSTALLED) {
                 val session = arManager.session ?: arManager.createSession()
+                val config = Config(session).apply {
+                    planeFindingMode = when (surfaceMode) {
+                        SurfaceMode.HORIZONTAL -> Config.PlaneFindingMode.HORIZONTAL
+                        SurfaceMode.VERTICAL -> Config.PlaneFindingMode.VERTICAL
+                    }
+                    updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
+                }
+                session.configure(config)
                 val texId = sharedTextureId.get()
                 if (texId > 0) {
                     session.setCameraTextureName(texId)
@@ -230,6 +404,8 @@ class OverlayActivity : AppCompatActivity() {
         }
 
         if (!arReady) {
+            binding.ivOverlayLeft.visibility = View.VISIBLE
+            binding.ivOverlayRight.visibility = View.VISIBLE
             startCamera2Fallback()
         }
         updateInfoText()
@@ -323,147 +499,4 @@ class OverlayActivity : AppCompatActivity() {
     }
 
     private fun stopCamera2Fallback() {
-        runCatching { captureSession?.close() }
-        captureSession = null
-        runCatching { cameraDevice?.close() }
-        cameraDevice = null
-        runCatching { fallbackSurfaceTexture?.release() }
-        fallbackSurfaceTexture = null
-        hasNewFallbackFrame.set(false)
-    }
-
-    private fun stopCameraThread() {
-        cameraThread?.quitSafely()
-        runCatching { cameraThread?.join(500) }
-        cameraThread = null
-        cameraHandler = null
-    }
-
-    override fun onPause() {
-        stopCamera2Fallback()
-        runCatching { arManager.session?.pause() }
-        binding.glSurfaceRight.onPause()
-        binding.glSurfaceLeft.onPause()
-        stopCameraThread()
-        super.onPause()
-    }
-
-    private class CameraBackgroundRenderer(
-        private val onTextureCreated: (Int) -> Unit,
-        private val onFrameStep: () -> Unit
-    ) : GLSurfaceView.Renderer {
-
-        private var textureId: Int = -1
-        private var programId: Int = 0
-
-        private val quadVertices: FloatBuffer = ByteBuffer.allocateDirect(4 * 4 * 4)
-            .order(ByteOrder.nativeOrder())
-            .asFloatBuffer()
-            .apply {
-                put(
-                    floatArrayOf(
-                        -1f, -1f, 0f, 1f,
-                         1f, -1f, 0f, 1f,
-                        -1f,  1f, 0f, 1f,
-                         1f,  1f, 0f, 1f
-                    )
-                )
-                position(0)
-            }
-
-        private val texCoords: FloatBuffer = ByteBuffer.allocateDirect(4 * 2 * 4)
-            .order(ByteOrder.nativeOrder())
-            .asFloatBuffer()
-            .apply {
-                put(
-                    floatArrayOf(
-                        0f, 1f,
-                        1f, 1f,
-                        0f, 0f,
-                        1f, 0f
-                    )
-                )
-                position(0)
-            }
-
-        override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-            val textures = IntArray(1)
-            GLES20.glGenTextures(1, textures, 0)
-            textureId = textures[0]
-            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-
-            val vertexShader = compileShader(
-                GLES20.GL_VERTEX_SHADER,
-                """
-                attribute vec4 aPosition;
-                attribute vec2 aTexCoord;
-                varying vec2 vTexCoord;
-                void main() {
-                    gl_Position = aPosition;
-                    vTexCoord = aTexCoord;
-                }
-                """.trimIndent()
-            )
-            val fragmentShader = compileShader(
-                GLES20.GL_FRAGMENT_SHADER,
-                """
-                #extension GL_OES_EGL_image_external : require
-                precision mediump float;
-                uniform samplerExternalOES uTexture;
-                varying vec2 vTexCoord;
-                void main() {
-                    gl_FragColor = texture2D(uTexture, vTexCoord);
-                }
-                """.trimIndent()
-            )
-            programId = GLES20.glCreateProgram().also { prog ->
-                GLES20.glAttachShader(prog, vertexShader)
-                GLES20.glAttachShader(prog, fragmentShader)
-                GLES20.glLinkProgram(prog)
-            }
-
-            onTextureCreated(textureId)
-        }
-
-        override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
-            GLES20.glViewport(0, 0, width, height)
-        }
-
-        override fun onDrawFrame(gl: GL10?) {
-            onFrameStep()
-
-            GLES20.glClearColor(0.05f, 0.05f, 0.08f, 1f)
-            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-
-            if (textureId <= 0 || programId == 0) return
-
-            GLES20.glUseProgram(programId)
-            val posLoc = GLES20.glGetAttribLocation(programId, "aPosition")
-            val texLoc = GLES20.glGetAttribLocation(programId, "aTexCoord")
-
-            GLES20.glEnableVertexAttribArray(posLoc)
-            GLES20.glVertexAttribPointer(posLoc, 4, GLES20.GL_FLOAT, false, 0, quadVertices)
-
-            GLES20.glEnableVertexAttribArray(texLoc)
-            GLES20.glVertexAttribPointer(texLoc, 2, GLES20.GL_FLOAT, false, 0, texCoords)
-
-            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-
-            GLES20.glDisableVertexAttribArray(posLoc)
-            GLES20.glDisableVertexAttribArray(texLoc)
-        }
-
-        private fun compileShader(type: Int, source: String): Int {
-            return GLES20.glCreateShader(type).also { shader ->
-                GLES20.glShaderSource(shader, source)
-                GLES20.glCompileShader(shader)
-            }
-        }
-    }
-}
+   
