@@ -1,6 +1,7 @@
 package com.projeto.zdraw
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -58,6 +59,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         arManager = ArSessionManager(this)
+        binding.btnOpenSbs.isEnabled = false
 
         binding.toggleSurface.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (!isChecked) return@addOnButtonCheckedListener
@@ -87,6 +89,26 @@ class MainActivity : AppCompatActivity() {
             pickImage.launch("image/*")
         }
 
+        binding.btnOpenSbs.setOnClickListener {
+            val uri = selectedImageUri
+            if (uri == null) {
+                Toast.makeText(
+                    this,
+                    "Escolha e valide uma imagem antes de abrir o SBS",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@setOnClickListener
+            }
+
+            val intent = Intent(this, OverlayActivity::class.java).apply {
+                putExtra(OverlayActivity.EXTRA_IMAGE_URI, uri.toString())
+                putExtra(OverlayActivity.EXTRA_IMAGE_NAME, selectedImageName ?: "imagem")
+                putExtra(OverlayActivity.EXTRA_SURFACE_MODE, arManager.surfaceMode.name)
+                putExtra(OverlayActivity.EXTRA_LOCKED, isLockedUi)
+            }
+            startActivity(intent)
+        }
+
         checkCameraAndArCore()
     }
 
@@ -100,20 +122,24 @@ class MainActivity : AppCompatActivity() {
         }
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        val boundsOk = runCatching {
+        val streamOpened = runCatching {
             contentResolver.openInputStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, bounds)
-            }
-        }.getOrNull()
+                true
+            } ?: false
+        }.getOrDefault(false)
 
-        if (boundsOk == null || bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+        if (!streamOpened || bounds.outWidth <= 0 || bounds.outHeight <= 0) {
             rejectImage(fileName, "ficheiro corrompido ou ilegível")
             return
         }
 
+        val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, 1024, 1024)
+        val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+
         val previewBitmap = runCatching {
             contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream)
+                BitmapFactory.decodeStream(stream, null, decodeOptions)
             }
         }.getOrNull()
 
@@ -129,7 +155,20 @@ class MainActivity : AppCompatActivity() {
             "Imagem ACEITA: $fileName (${bounds.outWidth}×${bounds.outHeight}px)"
         binding.ivPreview.setImageBitmap(previewBitmap)
         binding.ivPreview.visibility = View.VISIBLE
+        binding.btnOpenSbs.isEnabled = true
         Toast.makeText(this, "Imagem aceita: $fileName", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun calculateInSampleSize(width: Int, height: Int, reqWidth: Int, reqHeight: Int): Int {
+        var inSampleSize = 1
+        if (height > reqHeight || width > reqWidth) {
+            val halfHeight = height / 2
+            val halfWidth = width / 2
+            while (halfHeight / inSampleSize >= reqHeight && halfWidth / inSampleSize >= reqWidth) {
+                inSampleSize *= 2
+            }
+        }
+        return inSampleSize
     }
 
     private fun rejectImage(fileName: String, reason: String) {
@@ -137,6 +176,7 @@ class MainActivity : AppCompatActivity() {
         selectedImageName = null
         binding.ivPreview.setImageDrawable(null)
         binding.ivPreview.visibility = View.GONE
+        binding.btnOpenSbs.isEnabled = false
         binding.tvImageStatus.text = "Imagem REJEITADA: $fileName — $reason"
         Toast.makeText(this, "Imagem rejeitada: $reason", Toast.LENGTH_LONG).show()
     }
