@@ -59,6 +59,7 @@ class OverlayActivity : AppCompatActivity() {
     private var imageName: String = "imagem"
     private var surfaceMode: SurfaceMode = SurfaceMode.HORIZONTAL
     private var isLocked: Boolean = false
+    private var isVrMode: Boolean = false
     private var arReady: Boolean = false
 
     private var activeAnchor: Anchor? = null
@@ -98,6 +99,7 @@ class OverlayActivity : AppCompatActivity() {
         arManager.setSurfaceMode(surfaceMode)
 
         setupRenderers()
+        applyVrModeVisibility()
         setupTouchAnchorGesture()
         loadOverlayBitmap()
         setupControls()
@@ -106,6 +108,9 @@ class OverlayActivity : AppCompatActivity() {
     }
 
     private fun setupRenderers() {
+        val initialAlpha = (binding.seekOpacity.progress / 100f).coerceIn(0.05f, 1.0f)
+        val initialScale = (binding.seekScale.progress / 100f).coerceIn(0.3f, 2.5f)
+
         leftRenderer = OverlayRenderer(
             onTextureCreated = { texId ->
                 if (sharedTextureId.compareAndSet(-1, texId)) {
@@ -115,8 +120,8 @@ class OverlayActivity : AppCompatActivity() {
             onFrameStep = { stepFrame() }
         ).apply {
             isRightEye = false
-            overlayAlpha = binding.seekOpacity.progress / 100f
-            overlayScale = (binding.seekScale.progress / 100f).coerceIn(0.3f, 2.5f)
+            overlayAlpha = initialAlpha
+            overlayScale = initialScale
         }
 
         rightRenderer = OverlayRenderer(
@@ -128,8 +133,8 @@ class OverlayActivity : AppCompatActivity() {
             onFrameStep = { stepFrame() }
         ).apply {
             isRightEye = true
-            overlayAlpha = binding.seekOpacity.progress / 100f
-            overlayScale = (binding.seekScale.progress / 100f).coerceIn(0.3f, 2.5f)
+            overlayAlpha = initialAlpha
+            overlayScale = initialScale
         }
 
         binding.glSurfaceLeft.apply {
@@ -144,6 +149,14 @@ class OverlayActivity : AppCompatActivity() {
             preserveEGLContextOnPause = true
             setRenderer(rightRenderer)
             renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        }
+    }
+
+    private fun applyVrModeVisibility() {
+        val rightVisibility = if (isVrMode) View.VISIBLE else View.GONE
+        binding.glSurfaceRight.visibility = rightVisibility
+        if (!arReady) {
+            binding.ivOverlayRight.visibility = rightVisibility
         }
     }
 
@@ -195,7 +208,7 @@ class OverlayActivity : AppCompatActivity() {
                 if (isLocked) {
                     Toast.makeText(
                         this@OverlayActivity,
-                        "Desbloqueie para reposicionar a âncora no papel",
+                        "Desbloqueie para reposicionar a âncora no plano",
                         Toast.LENGTH_SHORT
                     ).show()
                     return true
@@ -203,7 +216,7 @@ class OverlayActivity : AppCompatActivity() {
                 if (!arReady) {
                     Toast.makeText(
                         this@OverlayActivity,
-                        "Ancoragem 3D requer ARCore ativo (em fallback 2D)",
+                        "Modo guia ativo — ajuste escala e opacidade antes do VR",
                         Toast.LENGTH_SHORT
                     ).show()
                     return true
@@ -245,7 +258,7 @@ class OverlayActivity : AppCompatActivity() {
                     runOnUiThread {
                         Toast.makeText(
                             this,
-                            "Nenhum plano detetado — mova o telemóvel sobre a folha",
+                            "Nenhum plano detetado — mova o aparelho sobre o papel",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
@@ -254,14 +267,12 @@ class OverlayActivity : AppCompatActivity() {
 
                 activeAnchor?.detach()
                 activeAnchor = targetHit.createAnchor()
-                isLocked = true
 
                 runOnUiThread {
-                    applyLockStateToControls()
                     updateInfoText()
                     Toast.makeText(
                         this,
-                        "Desenho ancorado e travado no plano",
+                        "Âncora criada — ajuste ou ative VR e depois Bloquear",
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -278,7 +289,7 @@ class OverlayActivity : AppCompatActivity() {
         }.getOrNull()
 
         if (bitmap == null) {
-            Toast.makeText(this, "Falha ao carregar imagem na vista SBS", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Falha ao carregar imagem", Toast.LENGTH_LONG).show()
             return
         }
 
@@ -307,7 +318,7 @@ class OverlayActivity : AppCompatActivity() {
                 isLocked = false
                 leftRenderer.updateArMatrices(null, null, null, anchored = false)
                 rightRenderer.updateArMatrices(null, null, null, anchored = false)
-                Toast.makeText(this, "Desbloqueado — toque no plano para ancorar", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Desbloqueado — ajuste e toque para ancorar", Toast.LENGTH_SHORT).show()
             }
             applyLockStateToControls()
             updateInfoText()
@@ -341,6 +352,16 @@ class OverlayActivity : AppCompatActivity() {
             override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
             override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
         })
+
+        // Alterna entre vista única (AR) e dupla (VR) usando o botão existente se ele existir no layout
+        val vrButtonId = resources.getIdentifier("btnToggleVr", "id", packageName)
+        if (vrButtonId != 0) {
+            findViewById<View>(vrButtonId)?.setOnClickListener {
+                isVrMode = !isVrMode
+                applyVrModeVisibility()
+                updateInfoText()
+            }
+        }
     }
 
     private fun applyLockStateToControls() {
@@ -349,10 +370,11 @@ class OverlayActivity : AppCompatActivity() {
     }
 
     private fun updateInfoText() {
-        val anchorLabel = if (activeAnchor != null) "ANCORADO" else "SEM ÂNCORA"
+        val viewLabel = if (isVrMode) "VR" else "AR"
+        val anchorLabel = if (activeAnchor != null) "ANCORADO" else "GUIA"
         val lockLabel = if (isLocked) "TRAVADO" else "LIVRE"
-        val arLabel = if (arReady) "ARCore OK" else "Camera2 SBS"
-        binding.tvOverlayInfo.text = "SBS | $arLabel | $anchorLabel | $lockLabel | $imageName"
+        val arLabel = if (arReady) "ARCore OK" else "Camera2"
+        binding.tvOverlayInfo.text = "$viewLabel | $arLabel | $anchorLabel | $lockLabel | $imageName"
         binding.btnToggleLockOverlay.text = if (isLocked) "Desbloquear" else "Bloquear"
     }
 
@@ -360,7 +382,9 @@ class OverlayActivity : AppCompatActivity() {
         super.onResume()
         startCameraThread()
         binding.glSurfaceLeft.onResume()
-        binding.glSurfaceRight.onResume()
+        if (isVrMode) {
+            binding.glSurfaceRight.onResume()
+        }
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
             != PackageManager.PERMISSION_GRANTED
@@ -400,7 +424,7 @@ class OverlayActivity : AppCompatActivity() {
 
         if (!arReady) {
             binding.ivOverlayLeft.visibility = View.VISIBLE
-            binding.ivOverlayRight.visibility = View.VISIBLE
+            binding.ivOverlayRight.visibility = if (isVrMode) View.VISIBLE else View.GONE
             startCamera2Fallback()
         }
         updateInfoText()
@@ -412,7 +436,7 @@ class OverlayActivity : AppCompatActivity() {
 
         if (arReady) {
             runCatching { arManager.session?.setCameraTextureName(texId) }
-        } else {
+        } else if (cameraDevice == null && captureSession == null) {
             startCamera2Fallback()
         }
     }
@@ -480,44 +504,4 @@ class OverlayActivity : AppCompatActivity() {
     private fun choosePreviewSize(manager: CameraManager, cameraId: String): Size {
         val chars = manager.getCameraCharacteristics(cameraId)
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-        val sizes = map?.getOutputSizes(SurfaceTexture::class.java)
-            ?: map?.getOutputSizes(ImageFormat.YUV_420_888)
-        return sizes?.firstOrNull { it.width in 1280..1920 && it.height in 720..1080 }
-            ?: sizes?.firstOrNull()
-            ?: Size(1280, 720)
-    }
-
-    private fun startCameraThread() {
-        if (cameraThread != null) return
-        cameraThread = HandlerThread("ZDrawCamera2").also { it.start() }
-        cameraHandler = Handler(cameraThread!!.looper)
-    }
-
-    private fun stopCamera2Fallback() {
-        runCatching { captureSession?.close() }
-        captureSession = null
-        runCatching { cameraDevice?.close() }
-        cameraDevice = null
-        runCatching { fallbackSurfaceTexture?.release() }
-        fallbackSurfaceTexture = null
-        hasNewFallbackFrame.set(false)
-    }
-
-    private fun stopCameraThread() {
-        cameraThread?.quitSafely()
-        runCatching { cameraThread?.join(500) }
-        cameraThread = null
-        cameraHandler = null
-    }
-
-    override fun onPause() {
-        activeAnchor?.detach()
-        activeAnchor = null
-        stopCamera2Fallback()
-        runCatching { arManager.session?.pause() }
-        binding.glSurfaceRight.onPause()
-        binding.glSurfaceLeft.onPause()
-        stopCameraThread()
-        super.onPause()
-    }
-}
+        val sizes = map?.getOutputSizes(SurfaceTexture::class.
