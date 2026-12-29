@@ -233,10 +233,8 @@ class OverlayActivity : AppCompatActivity() {
                     val trackable = hit.trackable
                     if (trackable is Plane && trackable.trackingState == TrackingState.TRACKING) {
                         when (surfaceMode) {
-                            SurfaceMode.HORIZONTAL ->
-                                trackable.type == Plane.Type.HORIZONTAL_UPWARD
-                            SurfaceMode.VERTICAL ->
-                                trackable.type == Plane.Type.VERTICAL
+                            SurfaceMode.HORIZONTAL -> trackable.type != Plane.Type.VERTICAL
+                            SurfaceMode.VERTICAL -> trackable.type == Plane.Type.VERTICAL
                         }
                     } else {
                         false
@@ -506,4 +504,6 @@ class OverlayActivity : AppCompatActivity() {
     }
 
     private fun stopCameraThread() {
-        cameraThread?.qu
+        cameraThread?.quitSafely()
+        runCatching { cameraThread?.join(500) }
+        camera
