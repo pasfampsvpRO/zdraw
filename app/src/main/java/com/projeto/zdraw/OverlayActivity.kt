@@ -13,6 +13,7 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.net.Uri
+import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -135,14 +136,14 @@ class OverlayActivity : AppCompatActivity() {
             setEGLContextClientVersion(2)
             preserveEGLContextOnPause = true
             setRenderer(leftRenderer)
-            renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+            renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         }
 
         binding.glSurfaceRight.apply {
             setEGLContextClientVersion(2)
             preserveEGLContextOnPause = true
             setRenderer(rightRenderer)
-            renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+            renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         }
     }
 
@@ -159,8 +160,6 @@ class OverlayActivity : AppCompatActivity() {
                     val camera = frame.camera
                     if (camera.trackingState == TrackingState.TRACKING) {
                         camera.getViewMatrix(viewMatrix, 0)
-                        val displayWidth = binding.root.width.coerceAtLeast(1)
-                        val displayHeight = binding.root.height.coerceAtLeast(1)
                         camera.getProjectionMatrix(projMatrix, 0, 0.1f, 100f)
 
                         val anchor = activeAnchor
@@ -235,8 +234,7 @@ class OverlayActivity : AppCompatActivity() {
                     if (trackable is Plane && trackable.trackingState == TrackingState.TRACKING) {
                         when (surfaceMode) {
                             SurfaceMode.HORIZONTAL ->
-                                trackable.type == Plane.Type.HORIZONTAL_UPWARD_ONLY ||
-                                    trackable.type == Plane.Type.HORIZONTAL_DOWNWARD_ONLY
+                                trackable.type == Plane.Type.HORIZONTAL_UPWARD_ONLY
                             SurfaceMode.VERTICAL ->
                                 trackable.type == Plane.Type.VERTICAL
                         }
@@ -286,7 +284,6 @@ class OverlayActivity : AppCompatActivity() {
             return
         }
 
-        // Esconde os ImageView 2D quando houver ancoragem 3D; mantém como apoio visual no fallback
         binding.ivOverlayLeft.setImageBitmap(bitmap)
         binding.ivOverlayRight.setImageBitmap(bitmap)
         binding.ivOverlayLeft.visibility = View.GONE
@@ -499,4 +496,14 @@ class OverlayActivity : AppCompatActivity() {
     }
 
     private fun stopCamera2Fallback() {
-   
+        runCatching { captureSession?.close() }
+        captureSession = null
+        runCatching { cameraDevice?.close() }
+        cameraDevice = null
+        runCatching { fallbackSurfaceTexture?.release() }
+        fallbackSurfaceTexture = null
+        hasNewFallbackFrame.set(false)
+    }
+
+    private fun stopCameraThread() {
+        cameraThrea
