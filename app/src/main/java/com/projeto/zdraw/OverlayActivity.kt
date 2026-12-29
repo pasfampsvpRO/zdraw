@@ -57,7 +57,9 @@ class OverlayActivity : AppCompatActivity() {
     private var arReady: Boolean = false
 
     private val sharedTextureId = AtomicInteger(-1)
-    private val textureReady = AtomicBoolean(false)
+    private val hasNewFallbackFrame = AtomicBoolean(false)
+    private val frameLock = Any()
+    private var lastUpdateMs: Long = 0L
 
     private var cameraThread: HandlerThread? = null
     private var cameraHandler: Handler? = null
@@ -86,6 +88,7 @@ class OverlayActivity : AppCompatActivity() {
         loadOverlayBitmap()
         setupGlViews()
         setupControls()
+        applyLockStateToControls()
         updateInfoText()
     }
 
@@ -109,23 +112,28 @@ class OverlayActivity : AppCompatActivity() {
     private fun setupGlViews() {
         val renderer = CameraBackgroundRenderer(
             onTextureCreated = { texId ->
-                sharedTextureId.set(texId)
-                textureReady.set(true)
-                runOnUiThread {
-                    attachTextureToArOrFallback()
+                if (sharedTextureId.compareAndSet(-1, texId)) {
+                    runOnUiThread { attachTextureToArOrFallback() }
                 }
             },
             onFrameStep = {
-                if (arReady) {
-                    runCatching { arManager.session?.update() }
-                } else {
-                    runCatching { fallbackSurfaceTexture?.updateTexImage() }
+                synchronized(frameLock) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastUpdateMs < 16L) return@synchronized
+                    lastUpdateMs = now
+
+                    if (arReady) {
+                        runCatching { arManager.session?.update() }
+                    } else if (hasNewFallbackFrame.compareAndSet(true, false)) {
+                        runCatching { fallbackSurfaceTexture?.updateTexImage() }
+                    }
                 }
             }
         )
 
         listOf(binding.glSurfaceLeft, binding.glSurfaceRight).forEach { glView ->
             glView.setEGLContextClientVersion(2)
+            glView.preserveEGLContextOnPause = true
             glView.setRenderer(renderer)
             glView.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         }
@@ -139,12 +147,13 @@ class OverlayActivity : AppCompatActivity() {
         binding.btnToggleLockOverlay.setOnClickListener {
             if (!isLocked) {
                 isLocked = true
-                Toast.makeText(this, "Bloqueio ativado", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Escala e posição travadas", Toast.LENGTH_SHORT).show()
             } else {
                 arManager.unlockAnchor()
                 isLocked = false
-                Toast.makeText(this, "Desbloqueado — procura retomada", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Desbloqueado — ajuste liberado", Toast.LENGTH_SHORT).show()
             }
+            applyLockStateToControls()
             updateInfoText()
         }
 
@@ -161,6 +170,7 @@ class OverlayActivity : AppCompatActivity() {
 
         binding.seekScale.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (isLocked) return
                 val scale = (progress / 100f).coerceIn(0.3f, 2.5f)
                 binding.ivOverlayLeft.scaleX = scale
                 binding.ivOverlayLeft.scaleY = scale
@@ -173,8 +183,13 @@ class OverlayActivity : AppCompatActivity() {
         })
     }
 
+    private fun applyLockStateToControls() {
+        binding.seekScale.isEnabled = !isLocked
+        binding.seekScale.alpha = if (isLocked) 0.4f else 1.0f
+    }
+
     private fun updateInfoText() {
-        val lockLabel = if (isLocked) "BLOQUEADO" else "LIVRE"
+        val lockLabel = if (isLocked) "TRAVADO" else "LIVRE"
         val arLabel = if (arReady) "ARCore OK" else "Camera2 SBS"
         binding.tvOverlayInfo.text = "SBS | $arLabel | ${surfaceMode.name} | $lockLabel | $imageName"
         binding.btnToggleLockOverlay.text = if (isLocked) "Desbloquear" else "Bloquear"
@@ -247,6 +262,9 @@ class OverlayActivity : AppCompatActivity() {
         val previewSize = choosePreviewSize(manager, backCameraId)
         val surfaceTexture = SurfaceTexture(texId).apply {
             setDefaultBufferSize(previewSize.width, previewSize.height)
+            setOnFrameAvailableListener({
+                hasNewFallbackFrame.set(true)
+            }, cameraHandler)
         }
         fallbackSurfaceTexture = surfaceTexture
         val previewSurface = Surface(surfaceTexture)
@@ -257,6 +275,7 @@ class OverlayActivity : AppCompatActivity() {
                     cameraDevice = device
                     val requestBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                         addTarget(previewSurface)
+                        set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                     }
                     device.createCaptureSession(
                         listOf(previewSurface),
@@ -310,6 +329,7 @@ class OverlayActivity : AppCompatActivity() {
         cameraDevice = null
         runCatching { fallbackSurfaceTexture?.release() }
         fallbackSurfaceTexture = null
+        hasNewFallbackFrame.set(false)
     }
 
     private fun stopCameraThread() {
@@ -371,10 +391,10 @@ class OverlayActivity : AppCompatActivity() {
             GLES20.glGenTextures(1, textures, 0)
             textureId = textures[0]
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
-            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
 
             val vertexShader = compileShader(
                 GLES20.GL_VERTEX_SHADER,
