@@ -1,53 +1,78 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:gravity="center"
-    android:orientation="vertical"
-    android:padding="24dp">
+    android:fillViewport="true">
 
-    <TextView
-        android:id="@+id/tvStatus"
-        android:layout_width="wrap_content"
+    <LinearLayout
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="ZDraw — A verificar ARCore..."
-        android:textSize="18sp" />
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="24dp">
 
-    <com.google.android.material.button.MaterialButtonToggleGroup
-        android:id="@+id/toggleSurface"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:checkedButton="@+id/btnHorizontal"
-        app:singleSelection="true">
-
-        <Button
-            android:id="@+id/btnHorizontal"
-            style="?attr/materialButtonOutlinedStyle"
+        <TextView
+            android:id="@+id/tvStatus"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Horizontal (Chão)" />
+            android:gravity="center"
+            android:text="ZDraw — A verificar ARCore..."
+            android:textSize="18sp" />
 
-        <Button
-            android:id="@+id/btnVertical"
-            style="?attr/materialButtonOutlinedStyle"
+        <com.google.android.material.button.MaterialButtonToggleGroup
+            android:id="@+id/toggleSurface"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Vertical (Parede)" />
-    </com.google.android.material.button.MaterialButtonToggleGroup>
+            android:layout_marginTop="16dp"
+            android:checkedButton="@+id/btnHorizontal"
+            app:singleSelection="true">
 
-    <Button
-        android:id="@+id/btnLockToggle"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:text="Bloquear / Desbloquear" />
+            <Button
+                android:id="@+id/btnHorizontal"
+                style="?attr/materialButtonOutlinedStyle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Horizontal (Chão)" />
 
-    <Button
-        android:id="@+id/btnPickImage"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:text="Escolher imagem (PNG/JPG)" />
-</LinearLayout>
+            <Button
+                android:id="@+id/btnVertical"
+                style="?attr/materialButtonOutlinedStyle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Vertical (Parede)" />
+        </com.google.android.material.button.MaterialButtonToggleGroup>
+
+        <Button
+            android:id="@+id/btnLockToggle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="Bloquear / Desbloquear" />
+
+        <Button
+            android:id="@+id/btnPickImage"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="Escolher imagem (PNG/JPG)" />
+
+        <TextView
+            android:id="@+id/tvImageStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:gravity="center"
+            android:text="Imagem: nenhuma selecionada"
+            android:textSize="15sp" />
+
+        <ImageView
+            android:id="@+id/ivPreview"
+            android:layout_width="220dp"
+            android:layout_height="150dp"
+            android:layout_marginTop="12dp"
+            android:contentDescription="Prévia da imagem escolhida"
+            android:scaleType="fitCenter"
+            android:visibility="gone" />
+    </LinearLayout>
+</ScrollView>
