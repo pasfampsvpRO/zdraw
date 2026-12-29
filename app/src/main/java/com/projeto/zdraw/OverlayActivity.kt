@@ -234,7 +234,7 @@ class OverlayActivity : AppCompatActivity() {
                     if (trackable is Plane && trackable.trackingState == TrackingState.TRACKING) {
                         when (surfaceMode) {
                             SurfaceMode.HORIZONTAL ->
-                                trackable.type == Plane.Type.HORIZONTAL_UPWARD_ONLY
+                                trackable.type == Plane.Type.HORIZONTAL_UPWARD
                             SurfaceMode.VERTICAL ->
                                 trackable.type == Plane.Type.VERTICAL
                         }
@@ -506,4 +506,4 @@ class OverlayActivity : AppCompatActivity() {
     }
 
     private fun stopCameraThread() {
-        cameraThrea
+        cameraThread?.qu
