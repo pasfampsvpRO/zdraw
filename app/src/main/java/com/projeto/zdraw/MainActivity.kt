@@ -1,0 +1,95 @@
+package com.projeto.zdraw
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import com.google.ar.core.ArCoreApk
+import com.projeto.zdraw.ar.ArSessionManager
+import com.projeto.zdraw.ar.SurfaceMode
+import com.projeto.zdraw.databinding.ActivityMainBinding
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityMainBinding
+    private lateinit var arManager: ArSessionManager
+    private var isLockedUi = false
+
+    private val pickImage = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            Toast.makeText(this, "Imagem carregada no ZDraw", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val requestCamera = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        binding.tvStatus.text = if (granted) {
+            "Câmara autorizada — ZDraw pronto"
+        } else {
+            "Permissão de câmara negada"
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        arManager = ArSessionManager(this)
+
+        binding.toggleSurface.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            val mode = if (checkedId == R.id.btnVertical) {
+                SurfaceMode.VERTICAL
+            } else {
+                SurfaceMode.HORIZONTAL
+            }
+            arManager.setSurfaceMode(mode)
+            binding.tvStatus.text = "Modo: ${mode.name}"
+        }
+
+        binding.btnLockToggle.setOnClickListener {
+            if (!isLockedUi) {
+                isLockedUi = true
+                binding.btnLockToggle.text = "Desbloquear (Retomar procura)"
+                binding.tvStatus.text = "Bloqueado — procura de planos em pausa"
+            } else {
+                arManager.unlockAnchor()
+                isLockedUi = false
+                binding.btnLockToggle.text = "Bloquear / Desbloquear"
+                binding.tvStatus.text = "Desbloqueado — modo ${arManager.surfaceMode.name}"
+            }
+        }
+
+        binding.btnPickImage.setOnClickListener {
+            pickImage.launch("image/*")
+        }
+
+        checkCameraAndArCore()
+    }
+
+    private fun checkCameraAndArCore() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestCamera.launch(Manifest.permission.CAMERA)
+        }
+
+        ArCoreApk.getInstance().checkAvailabilityAsync(this) { availability ->
+            runOnUiThread {
+                val detalhe = when {
+                    availability.isUnsupported -> "Não suportado neste dispositivo/ROM"
+                    availability.isSupported -> "Suportado (verificar instalação do ARCore)"
+                    else -> "Indeterminado (${availability.name})"
+                }
+                binding.tvStatus.text = "ZDraw — $detalhe"
+            }
+        }
+    }
+}
