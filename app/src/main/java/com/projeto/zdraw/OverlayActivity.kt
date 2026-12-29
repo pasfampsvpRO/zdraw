@@ -1,16 +1,30 @@
 package com.projeto.zdraw
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageFormat
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
 import android.net.Uri
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Size
+import android.view.Surface
 import android.view.WindowManager
 import android.widget.SeekBar
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.exceptions.UnavailableException
 import com.projeto.zdraw.ar.ArSessionManager
@@ -19,6 +33,8 @@ import com.projeto.zdraw.databinding.ActivityOverlayBinding
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
@@ -39,6 +55,15 @@ class OverlayActivity : AppCompatActivity() {
     private var surfaceMode: SurfaceMode = SurfaceMode.HORIZONTAL
     private var isLocked: Boolean = false
     private var arReady: Boolean = false
+
+    private val sharedTextureId = AtomicInteger(-1)
+    private val textureReady = AtomicBoolean(false)
+
+    private var cameraThread: HandlerThread? = null
+    private var cameraHandler: Handler? = null
+    private var cameraDevice: CameraDevice? = null
+    private var captureSession: CameraCaptureSession? = null
+    private var fallbackSurfaceTexture: SurfaceTexture? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -82,9 +107,26 @@ class OverlayActivity : AppCompatActivity() {
     }
 
     private fun setupGlViews() {
+        val renderer = CameraBackgroundRenderer(
+            onTextureCreated = { texId ->
+                sharedTextureId.set(texId)
+                textureReady.set(true)
+                runOnUiThread {
+                    attachTextureToArOrFallback()
+                }
+            },
+            onFrameStep = {
+                if (arReady) {
+                    runCatching { arManager.session?.update() }
+                } else {
+                    runCatching { fallbackSurfaceTexture?.updateTexImage() }
+                }
+            }
+        )
+
         listOf(binding.glSurfaceLeft, binding.glSurfaceRight).forEach { glView ->
             glView.setEGLContextClientVersion(2)
-            glView.setRenderer(CameraBackgroundRenderer())
+            glView.setRenderer(renderer)
             glView.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         }
     }
@@ -97,7 +139,7 @@ class OverlayActivity : AppCompatActivity() {
         binding.btnToggleLockOverlay.setOnClickListener {
             if (!isLocked) {
                 isLocked = true
-                Toast.makeText(this, "Bloqueio ativado (toque no plano no próximo passo)", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Bloqueio ativado", Toast.LENGTH_SHORT).show()
             } else {
                 arManager.unlockAnchor()
                 isLocked = false
@@ -112,6 +154,7 @@ class OverlayActivity : AppCompatActivity() {
                 binding.ivOverlayLeft.alpha = alpha
                 binding.ivOverlayRight.alpha = alpha
             }
+
             override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
             override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
         })
@@ -124,6 +167,7 @@ class OverlayActivity : AppCompatActivity() {
                 binding.ivOverlayRight.scaleX = scale
                 binding.ivOverlayRight.scaleY = scale
             }
+
             override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
             override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
         })
@@ -131,20 +175,34 @@ class OverlayActivity : AppCompatActivity() {
 
     private fun updateInfoText() {
         val lockLabel = if (isLocked) "BLOQUEADO" else "LIVRE"
-        val arLabel = if (arReady) "ARCore OK" else "Modo fallback"
+        val arLabel = if (arReady) "ARCore OK" else "Camera2 SBS"
         binding.tvOverlayInfo.text = "SBS | $arLabel | ${surfaceMode.name} | $lockLabel | $imageName"
         binding.btnToggleLockOverlay.text = if (isLocked) "Desbloquear" else "Bloquear"
     }
 
     override fun onResume() {
         super.onResume()
+        startCameraThread()
         binding.glSurfaceLeft.onResume()
         binding.glSurfaceRight.onResume()
 
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            arReady = false
+            updateInfoText()
+            return
+        }
+
+        arReady = false
         try {
             val installStatus = ArCoreApk.getInstance().requestInstall(this, true)
             if (installStatus == ArCoreApk.InstallStatus.INSTALLED) {
                 val session = arManager.session ?: arManager.createSession()
+                val texId = sharedTextureId.get()
+                if (texId > 0) {
+                    session.setCameraTextureName(texId)
+                }
                 session.resume()
                 arReady = true
             }
@@ -152,18 +210,129 @@ class OverlayActivity : AppCompatActivity() {
             arReady = false
         } catch (_: SecurityException) {
             arReady = false
+        } catch (_: RuntimeException) {
+            arReady = false
+        }
+
+        if (!arReady) {
+            startCamera2Fallback()
         }
         updateInfoText()
     }
 
+    private fun attachTextureToArOrFallback() {
+        val texId = sharedTextureId.get()
+        if (texId <= 0) return
+
+        if (arReady) {
+            runCatching { arManager.session?.setCameraTextureName(texId) }
+        } else {
+            startCamera2Fallback()
+        }
+    }
+
+    private fun startCamera2Fallback() {
+        val texId = sharedTextureId.get()
+        if (texId <= 0 || cameraDevice != null) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+            != PackageManager.PERMISSION_GRANTED
+        ) return
+
+        val manager = getSystemService(CameraManager::class.java) ?: return
+        val backCameraId = manager.cameraIdList.firstOrNull { id ->
+            val chars = manager.getCameraCharacteristics(id)
+            chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+        } ?: manager.cameraIdList.firstOrNull() ?: return
+
+        val previewSize = choosePreviewSize(manager, backCameraId)
+        val surfaceTexture = SurfaceTexture(texId).apply {
+            setDefaultBufferSize(previewSize.width, previewSize.height)
+        }
+        fallbackSurfaceTexture = surfaceTexture
+        val previewSurface = Surface(surfaceTexture)
+
+        runCatching {
+            manager.openCamera(backCameraId, object : CameraDevice.StateCallback() {
+                override fun onOpened(device: CameraDevice) {
+                    cameraDevice = device
+                    val requestBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                        addTarget(previewSurface)
+                    }
+                    device.createCaptureSession(
+                        listOf(previewSurface),
+                        object : CameraCaptureSession.StateCallback() {
+                            override fun onConfigured(session: CameraCaptureSession) {
+                                captureSession = session
+                                runCatching {
+                                    session.setRepeatingRequest(requestBuilder.build(), null, cameraHandler)
+                                }
+                            }
+
+                            override fun onConfigureFailed(session: CameraCaptureSession) = Unit
+                        },
+                        cameraHandler
+                    )
+                }
+
+                override fun onDisconnected(device: CameraDevice) {
+                    device.close()
+                    cameraDevice = null
+                }
+
+                override fun onError(device: CameraDevice, error: Int) {
+                    device.close()
+                    cameraDevice = null
+                }
+            }, cameraHandler)
+        }
+    }
+
+    private fun choosePreviewSize(manager: CameraManager, cameraId: String): Size {
+        val chars = manager.getCameraCharacteristics(cameraId)
+        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val sizes = map?.getOutputSizes(SurfaceTexture::class.java, )
+            ?: map?.getOutputSizes(ImageFormat.YUV_420_888)
+        return sizes?.firstOrNull { it.width in 1280..1920 && it.height in 720..1080 }
+            ?: sizes?.firstOrNull()
+            ?: Size(1280, 720)
+    }
+
+    private fun startCameraThread() {
+        if (cameraThread != null) return
+        cameraThread = HandlerThread("ZDrawCamera2").also { it.start() }
+        cameraHandler = Handler(cameraThread!!.looper)
+    }
+
+    private fun stopCamera2Fallback() {
+        runCatching { captureSession?.close() }
+        captureSession = null
+        runCatching { cameraDevice?.close() }
+        cameraDevice = null
+        runCatching { fallbackSurfaceTexture?.release() }
+        fallbackSurfaceTexture = null
+    }
+
+    private fun stopCameraThread() {
+        cameraThread?.quitSafely()
+        runCatching { cameraThread?.join(500) }
+        cameraThread = null
+        cameraHandler = null
+    }
+
     override fun onPause() {
+        stopCamera2Fallback()
         runCatching { arManager.session?.pause() }
         binding.glSurfaceRight.onPause()
         binding.glSurfaceLeft.onPause()
+        stopCameraThread()
         super.onPause()
     }
 
-    private class CameraBackgroundRenderer : GLSurfaceView.Renderer {
+    private class CameraBackgroundRenderer(
+        private val onTextureCreated: (Int) -> Unit,
+        private val onFrameStep: () -> Unit
+    ) : GLSurfaceView.Renderer {
+
         private var textureId: Int = -1
         private var programId: Int = 0
 
@@ -202,8 +371,10 @@ class OverlayActivity : AppCompatActivity() {
             GLES20.glGenTextures(1, textures, 0)
             textureId = textures[0]
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
-            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.gl_TEXTURE_MIN_FILTER, GLES20.gl_LINEAR)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.gl_TEXTURE_MAG_FILTER, GLES20.gl_LINEAR)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.gl_TEXTURE_WRAP_S, GLES20.gl_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.gl_TEXTURE_WRAP_T, GLES20.gl_CLAMP_TO_EDGE)
 
             val vertexShader = compileShader(
                 GLES20.GL_VERTEX_SHADER,
@@ -234,6 +405,8 @@ class OverlayActivity : AppCompatActivity() {
                 GLES20.glAttachShader(prog, fragmentShader)
                 GLES20.glLinkProgram(prog)
             }
+
+            onTextureCreated(textureId)
         }
 
         override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -241,8 +414,12 @@ class OverlayActivity : AppCompatActivity() {
         }
 
         override fun onDrawFrame(gl: GL10?) {
+            onFrameStep()
+
             GLES20.glClearColor(0.05f, 0.05f, 0.08f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+
+            if (textureId <= 0 || programId == 0) return
 
             GLES20.glUseProgram(programId)
             val posLoc = GLES20.glGetAttribLocation(programId, "aPosition")
