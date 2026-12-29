@@ -19,6 +19,12 @@ import com.projeto.zdraw.databinding.ActivityMainBinding
 
 class MainActivity : AppCompatActivity() {
 
+    companion object {
+        private const val STATE_IMAGE_URI = "state_image_uri"
+        private const val STATE_IMAGE_NAME = "state_image_name"
+        private const val STATE_LOCKED = "state_locked"
+    }
+
     private lateinit var binding: ActivityMainBinding
     private lateinit var arManager: ArSessionManager
     private var isLockedUi = false
@@ -109,10 +115,28 @@ class MainActivity : AppCompatActivity() {
             startActivity(intent)
         }
 
+        savedInstanceState?.let { state ->
+            isLockedUi = state.getBoolean(STATE_LOCKED, false)
+            if (isLockedUi) {
+                binding.btnLockToggle.text = "Desbloquear (Retomar procura)"
+            }
+            val restoredUri = state.getString(STATE_IMAGE_URI)?.let { Uri.parse(it) }
+            if (restoredUri != null) {
+                validateAndApplyImage(restoredUri, showToast = false)
+            }
+        }
+
         checkCameraAndArCore()
     }
 
-    private fun validateAndApplyImage(uri: Uri) {
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_IMAGE_URI, selectedImageUri?.toString())
+        outState.putString(STATE_IMAGE_NAME, selectedImageName)
+        outState.putBoolean(STATE_LOCKED, isLockedUi)
+    }
+
+    private fun validateAndApplyImage(uri: Uri, showToast: Boolean = true) {
         val fileName = resolveDisplayName(uri) ?: (uri.lastPathSegment ?: "ficheiro_sem_nome")
         val mimeType = contentResolver.getType(uri)?.lowercase()
 
@@ -156,7 +180,9 @@ class MainActivity : AppCompatActivity() {
         binding.ivPreview.setImageBitmap(previewBitmap)
         binding.ivPreview.visibility = View.VISIBLE
         binding.btnOpenSbs.isEnabled = true
-        Toast.makeText(this, "Imagem aceita: $fileName", Toast.LENGTH_SHORT).show()
+        if (showToast) {
+            Toast.makeText(this, "Imagem aceita: $fileName", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun calculateInSampleSize(width: Int, height: Int, reqWidth: Int, reqHeight: Int): Int {
