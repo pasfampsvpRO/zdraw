@@ -290,7 +290,7 @@ class OverlayActivity : AppCompatActivity() {
     private fun choosePreviewSize(manager: CameraManager, cameraId: String): Size {
         val chars = manager.getCameraCharacteristics(cameraId)
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-        val sizes = map?.getOutputSizes(SurfaceTexture::class.java, )
+        val sizes = map?.getOutputSizes(SurfaceTexture::class.java)
             ?: map?.getOutputSizes(ImageFormat.YUV_420_888)
         return sizes?.firstOrNull { it.width in 1280..1920 && it.height in 720..1080 }
             ?: sizes?.firstOrNull()
@@ -371,10 +371,10 @@ class OverlayActivity : AppCompatActivity() {
             GLES20.glGenTextures(1, textures, 0)
             textureId = textures[0]
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
-            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.gl_TEXTURE_MIN_FILTER, GLES20.gl_LINEAR)
-            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.gl_TEXTURE_MAG_FILTER, GLES20.gl_LINEAR)
-            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.gl_TEXTURE_WRAP_S, GLES20.gl_CLAMP_TO_EDGE)
-            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.gl_TEXTURE_WRAP_T, GLES20.gl_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
 
             val vertexShader = compileShader(
                 GLES20.GL_VERTEX_SHADER,
