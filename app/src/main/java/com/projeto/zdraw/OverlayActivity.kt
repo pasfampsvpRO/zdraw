@@ -353,12 +353,16 @@ class OverlayActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
         })
 
-        // Alterna entre vista única (AR) e dupla (VR) usando o botão existente se ele existir no layout
         val vrButtonId = resources.getIdentifier("btnToggleVr", "id", packageName)
         if (vrButtonId != 0) {
             findViewById<View>(vrButtonId)?.setOnClickListener {
                 isVrMode = !isVrMode
                 applyVrModeVisibility()
+                if (isVrMode) {
+                    binding.glSurfaceRight.onResume()
+                } else {
+                    binding.glSurfaceRight.onPause()
+                }
                 updateInfoText()
             }
         }
@@ -503,5 +507,4 @@ class OverlayActivity : AppCompatActivity() {
 
     private fun choosePreviewSize(manager: CameraManager, cameraId: String): Size {
         val chars = manager.getCameraCharacteristics(cameraId)
-        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-        val sizes = map?.getOutputSizes(SurfaceTexture::class.
+        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONF
