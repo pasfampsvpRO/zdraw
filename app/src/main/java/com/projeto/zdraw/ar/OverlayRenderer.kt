@@ -33,6 +33,9 @@ class OverlayRenderer(
     @Volatile
     var hasAnchor: Boolean = false
 
+    @Volatile
+    var showGuideWhenUnanchored: Boolean = true
+
     private val cameraTextureIdHolder = IntArray(1)
     private var cameraTextureId: Int = -1
     private var cameraProgram: Int = 0
@@ -69,7 +72,6 @@ class OverlayRenderer(
         )
     )
 
-    // Plano 3D em metros (1m x 1m) centrado na âncora, deitado no plano XZ (chão/mesa)
     private val decalPlaneVertices: FloatBuffer = floatBufferOf(
         floatArrayOf(
             -0.5f, 0f, -0.5f, 1f,
@@ -193,8 +195,12 @@ class OverlayRenderer(
 
         drawCameraBackground()
 
-        if (hasAnchor && decalTextureId > 0 && decalProgram != 0) {
-            drawAnchoredDecal()
+        if (decalTextureId > 0 && decalProgram != 0) {
+            if (hasAnchor) {
+                drawAnchoredDecal()
+            } else if (showGuideWhenUnanchored) {
+                drawGuideDecal()
+            }
         }
     }
 
@@ -231,6 +237,38 @@ class OverlayRenderer(
         GLES20.glDisableVertexAttribArray(texLoc)
     }
 
+    private fun drawGuideDecal() {
+        val scale = overlayScale.coerceIn(0.3f, 2.5f) * 0.65f
+        Matrix.setIdentityM(mvpMatrix, 0)
+        Matrix.scaleM(mvpMatrix, 0, scale, scale, 1f)
+
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glUseProgram(decalProgram)
+
+        val mvpLoc = GLES20.glGetUniformLocation(decalProgram, "uMvpMatrix")
+        val alphaLoc = GLES20.glGetUniformLocation(decalProgram, "uAlpha")
+        val posLoc = GLES20.glGetAttribLocation(decalProgram, "aPosition")
+        val texLoc = GLES20.glGetAttribLocation(decalProgram, "aTexCoord")
+
+        GLES20.glUniformMatrix4fv(mvpLoc, 1, false, mvpMatrix, 0)
+        GLES20.glUniform1f(alphaLoc, overlayAlpha.coerceIn(0.05f, 1.0f))
+
+        GLES20.glEnableVertexAttribArray(posLoc)
+        GLES20.glVertexAttribPointer(posLoc, 4, GLES20.GL_FLOAT, false, 0, quadVertices)
+
+        GLES20.glEnableVertexAttribArray(texLoc)
+        GLES20.glVertexAttribPointer(texLoc, 2, GLES20.GL_FLOAT, false, 0, texCoords)
+
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, decalTextureId)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+        GLES20.glDisableVertexAttribArray(posLoc)
+        GLES20.glDisableVertexAttribArray(texLoc)
+        GLES20.glDisable(GLES20.GL_BLEND)
+    }
+
     private fun drawAnchoredDecal() {
         val model = FloatArray(16)
         val view = FloatArray(16)
@@ -245,11 +283,9 @@ class OverlayRenderer(
         }
         if (!active) return
 
-        // Aplica escala uniforme ao plano ancorado
         val scale = overlayScale.coerceIn(0.2f, 4.0f)
         Matrix.scaleM(model, 0, scale, 1f, scale)
 
-        // Deslocamento lateral de paralaxe (IPD / 2) para olho esquerdo / direito
         val eyeShift = if (isRightEye) -ipdOffsetMeters else ipdOffsetMeters
         Matrix.setIdentityM(eyeViewMatrix, 0)
         Matrix.translateM(eyeViewMatrix, 0, eyeShift, 0f, 0f)
