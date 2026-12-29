@@ -2,7 +2,11 @@ package com.projeto.zdraw
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
+import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -18,12 +22,24 @@ class MainActivity : AppCompatActivity() {
     private lateinit var arManager: ArSessionManager
     private var isLockedUi = false
 
+    private var selectedImageUri: Uri? = null
+    private var selectedImageName: String? = null
+
+    private val allowedMimeTypes = setOf(
+        "image/png",
+        "image/jpeg",
+        "image/jpg",
+        "image/webp"
+    )
+
     private val pickImage = registerForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri ->
-        if (uri != null) {
-            Toast.makeText(this, "Imagem carregada no ZDraw", Toast.LENGTH_SHORT).show()
+        if (uri == null) {
+            binding.tvImageStatus.text = "Imagem: seleção cancelada (nenhuma aceita)"
+            return@registerForActivityResult
         }
+        validateAndApplyImage(uri)
     }
 
     private val requestCamera = registerForActivityResult(
@@ -72,6 +88,67 @@ class MainActivity : AppCompatActivity() {
         }
 
         checkCameraAndArCore()
+    }
+
+    private fun validateAndApplyImage(uri: Uri) {
+        val fileName = resolveDisplayName(uri) ?: (uri.lastPathSegment ?: "ficheiro_sem_nome")
+        val mimeType = contentResolver.getType(uri)?.lowercase()
+
+        if (mimeType != null && mimeType !in allowedMimeTypes) {
+            rejectImage(fileName, "formato não suportado ($mimeType)")
+            return
+        }
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        val boundsOk = runCatching {
+            contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, bounds)
+            }
+        }.getOrNull()
+
+        if (boundsOk == null || bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            rejectImage(fileName, "ficheiro corrompido ou ilegível")
+            return
+        }
+
+        val previewBitmap = runCatching {
+            contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream)
+            }
+        }.getOrNull()
+
+        if (previewBitmap == null) {
+            rejectImage(fileName, "falha ao descodificar imagem")
+            return
+        }
+
+        selectedImageUri = uri
+        selectedImageName = fileName
+
+        binding.tvImageStatus.text =
+            "Imagem ACEITA: $fileName (${bounds.outWidth}×${bounds.outHeight}px)"
+        binding.ivPreview.setImageBitmap(previewBitmap)
+        binding.ivPreview.visibility = View.VISIBLE
+        Toast.makeText(this, "Imagem aceita: $fileName", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun rejectImage(fileName: String, reason: String) {
+        selectedImageUri = null
+        selectedImageName = null
+        binding.ivPreview.setImageDrawable(null)
+        binding.ivPreview.visibility = View.GONE
+        binding.tvImageStatus.text = "Imagem REJEITADA: $fileName — $reason"
+        Toast.makeText(this, "Imagem rejeitada: $reason", Toast.LENGTH_LONG).show()
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? {
+        return runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
+                }
+        }.getOrNull()
     }
 
     private fun checkCameraAndArCore() {
