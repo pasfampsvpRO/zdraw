@@ -284,6 +284,12 @@ class SetupAnchorActivity : AppCompatActivity() {
         binding.seekSetupScale.progress = (currentScale * 100f).toInt().coerceIn(30, 250)
         binding.seekSetupOpacity.progress = (currentOpacity * 100f).toInt().coerceIn(5, 100)
 
+        binding.btnTogglePanel.setOnClickListener {
+            val isVisible = binding.panelControls.visibility == View.VISIBLE
+            binding.panelControls.visibility = if (isVisible) View.GONE else View.VISIBLE
+            binding.btnTogglePanel.text = if (isVisible) "Menu" else "Fechar"
+        }
+
         binding.seekSetupScale.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (isLocked) return
@@ -355,7 +361,7 @@ class SetupAnchorActivity : AppCompatActivity() {
         val modeLabel = if (arReady) "ARCore" else "Camera2"
         val anchorLabel = if (isAnchored || activeAnchor != null) "ANCORADO" else "SEM ÂNCORA"
         val lockLabel = if (isLocked) "TRAVADO" else "LIVRE"
-        binding.tvSetupStatus.text = "$modeLabel \vert{}$anchorLabel | $lockLabel \vert{}$imageName"
+        binding.tvSetupStatus.text = "$modeLabel | $anchorLabel | $lockLabel | $imageName"
     }
 
     override fun onResume() {
@@ -557,4 +563,17 @@ class SetupAnchorActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
-        isActivityActive
+        isActivityActive = false
+        arReady = false
+        runCatching { arManager.session?.pause() }
+        synchronized(frameLock) {
+            activeAnchor?.detach()
+            activeAnchor = null
+        }
+        binding.glSetupSurface.onPause()
+        stopCamera2Fallback()
+        stopCameraThread()
+        sharedTextureId.set(-1)
+        super.onPause()
+    }
+}
