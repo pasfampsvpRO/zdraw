@@ -39,17 +39,22 @@ class OverlayRenderer(
     private val cameraTextureIdHolder = IntArray(1)
     private var cameraTextureId: Int = -1
     private var cameraProgram: Int = 0
+    private var cameraTexUniformLoc: Int = -1
 
     private var decalTextureId: Int = -1
     private var decalProgram: Int = 0
+    private var decalTexUniformLoc: Int = -1
 
     private var pendingBitmap: Bitmap? = null
     private val bitmapDirty = AtomicBoolean(false)
+    private var aspectRatio: Float = 1.0f
 
+    private var hasArMatrices: Boolean = false
     private val anchorMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
     private val viewMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
     private val projMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
     private val eyeViewMatrix = FloatArray(16)
+    private val scaledModelMatrix = FloatArray(16)
     private val mvpMatrix = FloatArray(16)
     private val tempMatrix = FloatArray(16)
     private val stateLock = Any()
@@ -93,6 +98,11 @@ class OverlayRenderer(
     fun setOverlayBitmap(bitmap: Bitmap) {
         synchronized(stateLock) {
             pendingBitmap = bitmap
+            aspectRatio = if (bitmap.height > 0) {
+                (bitmap.width.toFloat() / bitmap.height.toFloat()).coerceIn(0.25f, 4.0f)
+            } else {
+                1.0f
+            }
             bitmapDirty.set(true)
         }
     }
@@ -110,6 +120,7 @@ class OverlayRenderer(
             }
             if (cameraViewMatrix != null && cameraViewMatrix.size == 16) {
                 System.arraycopy(cameraViewMatrix, 0, viewMatrix, 0, 16)
+                hasArMatrices = true
             }
             if (cameraProjMatrix != null && cameraProjMatrix.size == 16) {
                 System.arraycopy(cameraProjMatrix, 0, projMatrix, 0, 16)
@@ -146,6 +157,7 @@ class OverlayRenderer(
                 }
             """.trimIndent()
         )
+        cameraTexUniformLoc = GLES20.glGetUniformLocation(cameraProgram, "uTexture")
 
         val decalTexHolder = IntArray(1)
         GLES20.glGenTextures(1, decalTexHolder, 0)
@@ -178,6 +190,14 @@ class OverlayRenderer(
                 }
             """.trimIndent()
         )
+        decalTexUniformLoc = GLES20.glGetUniformLocation(decalProgram, "uTexture")
+
+        // Força reenvio da textura caso o contexto OpenGL tenha sido recriado
+        synchronized(stateLock) {
+            if (pendingBitmap != null) {
+                bitmapDirty.set(true)
+            }
+        }
 
         onTextureCreated(cameraTextureId)
     }
@@ -196,7 +216,7 @@ class OverlayRenderer(
         drawCameraBackground()
 
         if (decalTextureId > 0 && decalProgram != 0) {
-            if (hasAnchor) {
+            if (hasAnchor && hasArMatrices) {
                 drawAnchoredDecal()
             } else if (showGuideWhenUnanchored) {
                 drawGuideDecal()
@@ -207,7 +227,7 @@ class OverlayRenderer(
     private fun uploadPendingBitmapIfNeeded() {
         if (!bitmapDirty.compareAndSet(true, false)) return
         val bmp = synchronized(stateLock) { pendingBitmap } ?: return
-        if (decalTextureId <= 0) return
+        if (decalTextureId <= 0 || bmp.isRecycled) return
 
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, decalTextureId)
         GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
@@ -231,6 +251,10 @@ class OverlayRenderer(
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTextureId)
+        if (cameraTexUniformLoc >= 0) {
+            GLES20.glUniform1i(cameraTexUniformLoc, 0)
+        }
+
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
         GLES20.glDisableVertexAttribArray(posLoc)
@@ -238,9 +262,16 @@ class OverlayRenderer(
     }
 
     private fun drawGuideDecal() {
-        val scale = overlayScale.coerceIn(0.3f, 2.5f) * 0.65f
+        val ratio: Float
+        synchronized(stateLock) {
+            ratio = aspectRatio
+        }
+        val baseScale = overlayScale.coerceIn(0.3f, 2.5f) * 0.65f
+        val scaleX = if (ratio >= 1f) baseScale else baseScale * ratio
+        val scaleY = if (ratio >= 1f) baseScale / ratio else baseScale
+
         Matrix.setIdentityM(mvpMatrix, 0)
-        Matrix.scaleM(mvpMatrix, 0, scale, scale, 1f)
+        Matrix.scaleM(mvpMatrix, 0, scaleX, scaleY, 1f)
 
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
@@ -262,6 +293,10 @@ class OverlayRenderer(
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, decalTextureId)
+        if (decalTexUniformLoc >= 0) {
+            GLES20.glUniform1i(decalTexUniformLoc, 0)
+        }
+
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
         GLES20.glDisableVertexAttribArray(posLoc)
@@ -274,24 +309,35 @@ class OverlayRenderer(
         val view = FloatArray(16)
         val proj = FloatArray(16)
         val active: Boolean
+        val ratio: Float
 
         synchronized(stateLock) {
-            active = hasAnchor
+            active = hasAnchor && hasArMatrices
+            ratio = aspectRatio
             System.arraycopy(anchorMatrix, 0, model, 0, 16)
             System.arraycopy(viewMatrix, 0, view, 0, 16)
             System.arraycopy(projMatrix, 0, proj, 0, 16)
         }
         if (!active) return
 
-        val scale = overlayScale.coerceIn(0.2f, 4.0f)
-        Matrix.scaleM(model, 0, scale, 1f, scale)
+        // Base de ~0,297 m (largura A4 em metros) ajustada pela proporção da imagem e escala
+        val baseWidthMeters = 0.297f * overlayScale.coerceIn(0.2f, 4.0f)
+        val scaleX = baseWidthMeters
+        val scaleZ = baseWidthMeters / ratio.coerceAtLeast(0.25f)
 
-        val eyeShift = if (isRightEye) -ipdOffsetMeters else ipdOffsetMeters
+        val localScale = FloatArray(16).apply {
+            Matrix.setIdentityM(this, 0)
+            Matrix.scaleM(this, 0, scaleX, 1f, scaleZ)
+        }
+        Matrix.multiplyMM(scaledModelMatrix, 0, model, 0, localScale, 0)
+
+        // Deslocamento simétrico de IPD no espaço da câmera para SBS/VR
+        val eyeShift = if (isRightEye) -ipdOffsetMeters * 0.5f else ipdOffsetMeters * 0.5f
         Matrix.setIdentityM(eyeViewMatrix, 0)
         Matrix.translateM(eyeViewMatrix, 0, eyeShift, 0f, 0f)
         Matrix.multiplyMM(eyeViewMatrix, 0, eyeViewMatrix, 0, view, 0)
 
-        Matrix.multiplyMM(tempMatrix, 0, eyeViewMatrix, 0, model, 0)
+        Matrix.multiplyMM(tempMatrix, 0, eyeViewMatrix, 0, scaledModelMatrix, 0)
         Matrix.multiplyMM(mvpMatrix, 0, proj, 0, tempMatrix, 0)
 
         GLES20.glEnable(GLES20.GL_BLEND)
@@ -314,6 +360,10 @@ class OverlayRenderer(
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, decalTextureId)
+        if (decalTexUniformLoc >= 0) {
+            GLES20.glUniform1i(decalTexUniformLoc, 0)
+        }
+
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
         GLES20.glDisableVertexAttribArray(posLoc)
