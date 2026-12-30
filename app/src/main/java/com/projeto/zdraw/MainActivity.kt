@@ -10,6 +10,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import com.projeto.zdraw.ar.SurfaceMode
 import com.projeto.zdraw.databinding.ActivityMainBinding
+import java.io.File
+import java.io.FileOutputStream
 
 class MainActivity : AppCompatActivity() {
 
@@ -26,32 +28,40 @@ class MainActivity : AppCompatActivity() {
         if (uri == null) return@registerForActivityResult
 
         runCatching {
-            contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
+            val flags = intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION
+            if (flags != 0) {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
         }
 
         val name = queryDisplayName(uri) ?: "imagem"
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        val loaded = runCatching {
+        val readBoundsOk = runCatching {
             contentResolver.openInputStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, bounds)
             }
-        }.getOrNull()
+            bounds.outWidth > 0 && bounds.outHeight > 0
+        }.getOrDefault(false)
 
-        if (loaded == null || bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+        if (!readBoundsOk) {
             Toast.makeText(this, "Não foi possível ler a imagem selecionada", Toast.LENGTH_LONG).show()
             return@registerForActivityResult
         }
 
-        selectedImageUri = uri
+        val cachedUri = copyUriToCache(uri, name)
+        if (cachedUri == null) {
+            Toast.makeText(this, "Não foi possível ler a imagem selecionada", Toast.LENGTH_LONG).show()
+            return@registerForActivityResult
+        }
+
+        selectedImageUri = cachedUri
         selectedImageName = name
 
         binding.tvImageInfo.text = "Imagem ACEITA: $name (${bounds.outWidth}×${bounds.outHeight}px)"
         runCatching {
-            contentResolver.openInputStream(uri)?.use { stream ->
-                binding.ivPreview.setImageBitmap(BitmapFactory.decodeStream(stream))
+            val previewBitmap = decodeSampledBitmap(cachedUri, 800, 800)
+            if (previewBitmap != null) {
+                binding.ivPreview.setImageBitmap(previewBitmap)
             }
         }
         updateOpenButtonState()
@@ -85,7 +95,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnPickImage.setOnClickListener {
-            pickImageLauncher.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
+            pickImageLauncher.launch(arrayOf("image/*"))
         }
 
         binding.btnOpenOverlay.setOnClickListener {
@@ -104,6 +114,35 @@ class MainActivity : AppCompatActivity() {
             startActivity(intent)
         }
     }
+
+    private fun copyUriToCache(uri: Uri, displayName: String): Uri? {
+        return runCatching {
+            val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val outFile = File(cacheDir, "picked_$safeName")
+            contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(outFile).use { output ->
+                    input.copyTo(output)
+                }
+            } ?: return null
+            if (outFile.length() <= 0L) return null
+            Uri.fromFile(outFile)
+        }.getOrNull()
+    }
+
+    private fun decodeSampledBitmap(uri: Uri, reqWidth: Int, reqHeight: Int) = runCatching {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+
+        var inSampleSize = 1
+        while ((opts.outHeight / inSampleSize) > reqHeight || (opts.outWidth / inSampleSize) > reqWidth) {
+            inSampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            this.inSampleSize = inSampleSize.coerceAtLeast(1)
+        }
+        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
+    }.getOrNull()
 
     private fun updateStatusText() {
         val planeLabel = if (surfaceMode == SurfaceMode.VERTICAL) "Plano Vertical" else "Plano Horizontal"
