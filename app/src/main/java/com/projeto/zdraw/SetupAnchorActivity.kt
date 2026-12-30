@@ -22,6 +22,7 @@ import android.util.Size
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.Surface
+import android.view.View
 import android.view.WindowManager
 import android.widget.SeekBar
 import android.widget.Toast
@@ -39,6 +40,7 @@ import com.projeto.zdraw.ar.SurfaceMode
 import com.projeto.zdraw.databinding.ActivitySetupAnchorBinding
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 
 class SetupAnchorActivity : AppCompatActivity() {
 
@@ -64,6 +66,11 @@ class SetupAnchorActivity : AppCompatActivity() {
     private var currentOpacity: Float = 0.45f
     private var isAnchored: Boolean = false
     private var isLocked: Boolean = false
+
+    @Volatile
+    private var isActivityActive: Boolean = false
+
+    @Volatile
     private var arReady: Boolean = false
 
     private var activeAnchor: Anchor? = null
@@ -81,6 +88,7 @@ class SetupAnchorActivity : AppCompatActivity() {
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var fallbackSurfaceTexture: SurfaceTexture? = null
+    private var previewSurface: Surface? = null
 
     private lateinit var gestureDetector: GestureDetector
 
@@ -135,6 +143,7 @@ class SetupAnchorActivity : AppCompatActivity() {
     }
 
     private fun stepFrame() {
+        if (!isActivityActive) return
         synchronized(frameLock) {
             val now = System.currentTimeMillis()
             if (now - lastUpdateMs < 16L) return@synchronized
@@ -197,13 +206,17 @@ class SetupAnchorActivity : AppCompatActivity() {
             }
         })
 
-        binding.glSetupSurface.setOnTouchListener { _, event ->
+        binding.glSetupSurface.setOnTouchListener { view, event ->
             gestureDetector.onTouchEvent(event)
+            if (event.action == MotionEvent.ACTION_UP) {
+                view.performClick()
+            }
             true
         }
     }
 
     private fun placeAnchorAt(screenX: Float, screenY: Float) {
+        if (!arReady || !isActivityActive) return
         val session = arManager.session ?: return
         synchronized(frameLock) {
             runCatching {
@@ -342,11 +355,12 @@ class SetupAnchorActivity : AppCompatActivity() {
         val modeLabel = if (arReady) "ARCore" else "Camera2"
         val anchorLabel = if (isAnchored || activeAnchor != null) "ANCORADO" else "SEM ÂNCORA"
         val lockLabel = if (isLocked) "TRAVADO" else "LIVRE"
-        binding.tvSetupStatus.text = "$modeLabel | $anchorLabel | $lockLabel | $imageName"
+        binding.tvSetupStatus.text = "$modeLabel \vert{}$anchorLabel | $lockLabel \vert{}$imageName"
     }
 
     override fun onResume() {
         super.onResume()
+        isActivityActive = true
         startCameraThread()
         binding.glSetupSurface.onResume()
 
@@ -387,17 +401,17 @@ class SetupAnchorActivity : AppCompatActivity() {
         }
 
         if (!arReady) {
-            binding.ivSetupGuide.visibility = android.view.View.VISIBLE
+            binding.ivSetupGuide.visibility = View.VISIBLE
             startCamera2Fallback()
         } else {
-            binding.ivSetupGuide.visibility = android.view.View.GONE
+            binding.ivSetupGuide.visibility = View.GONE
         }
         syncLabelsAndLock()
     }
 
     private fun attachTextureToArOrFallback() {
         val texId = sharedTextureId.get()
-        if (texId <= 0) return
+        if (texId <= 0 || !isActivityActive) return
 
         if (arReady) {
             runCatching { arManager.session?.setCameraTextureName(texId) }
@@ -406,41 +420,68 @@ class SetupAnchorActivity : AppCompatActivity() {
         }
     }
 
+    private fun selectMainBackCameraId(manager: CameraManager): String? {
+        val backIds = manager.cameraIdList.filter { id ->
+            val chars = manager.getCameraCharacteristics(id)
+            chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+        }
+        if (backIds.isEmpty()) return null
+
+        return backIds.minByOrNull { id ->
+            val chars = manager.getCameraCharacteristics(id)
+            val focals = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+            focals?.minOrNull() ?: Float.MAX_VALUE
+        }
+    }
+
     private fun startCamera2Fallback() {
         val texId = sharedTextureId.get()
-        if (texId <= 0 || cameraDevice != null) return
+        if (texId <= 0 || cameraDevice != null || !isActivityActive) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
             != PackageManager.PERMISSION_GRANTED
         ) return
 
         val manager = getSystemService(CameraManager::class.java) ?: return
-        val backCameraId = manager.cameraIdList.firstOrNull { id ->
-            val chars = manager.getCameraCharacteristics(id)
-            chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
-        } ?: manager.cameraIdList.firstOrNull() ?: return
+        val backCameraId = selectMainBackCameraId(manager) ?: manager.cameraIdList.firstOrNull() ?: return
 
-        val previewSize = choosePreviewSize(manager, backCameraId)
+        val previewSize = choosePreviewSize(
+            manager = manager,
+            cameraId = backCameraId,
+            viewW = binding.glSetupSurface.width,
+            viewH = binding.glSetupSurface.height
+        )
         val surfaceTexture = SurfaceTexture(texId).apply {
             setDefaultBufferSize(previewSize.width, previewSize.height)
             setOnFrameAvailableListener({
-                hasNewFallbackFrame.set(true)
+                if (isActivityActive) {
+                    hasNewFallbackFrame.set(true)
+                }
             }, cameraHandler)
         }
         fallbackSurfaceTexture = surfaceTexture
-        val previewSurface = Surface(surfaceTexture)
+        val surface = Surface(surfaceTexture)
+        previewSurface = surface
 
         runCatching {
             manager.openCamera(backCameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(device: CameraDevice) {
+                    if (!isActivityActive) {
+                        device.close()
+                        return
+                    }
                     cameraDevice = device
                     val requestBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                        addTarget(previewSurface)
+                        addTarget(surface)
                         set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                     }
                     device.createCaptureSession(
-                        listOf(previewSurface),
+                        listOf(surface),
                         object : CameraCaptureSession.StateCallback() {
                             override fun onConfigured(session: CameraCaptureSession) {
+                                if (!isActivityActive) {
+                                    session.close()
+                                    return
+                                }
                                 captureSession = session
                                 runCatching {
                                     session.setRepeatingRequest(requestBuilder.build(), null, cameraHandler)
@@ -466,14 +507,26 @@ class SetupAnchorActivity : AppCompatActivity() {
         }
     }
 
-    private fun choosePreviewSize(manager: CameraManager, cameraId: String): Size {
+    private fun choosePreviewSize(manager: CameraManager, cameraId: String, viewW: Int, viewH: Int): Size {
         val chars = manager.getCameraCharacteristics(cameraId)
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         val sizes = map?.getOutputSizes(SurfaceTexture::class.java)
             ?: map?.getOutputSizes(ImageFormat.YUV_420_888)
-        return sizes?.firstOrNull { it.width in 1280..1920 && it.height in 720..1080 }
-            ?: sizes?.firstOrNull()
-            ?: Size(1280, 720)
+            ?: return Size(1280, 720)
+
+        val safeW = viewW.takeIf { it > 0 } ?: 1920
+        val safeH = viewH.takeIf { it > 0 } ?: 1080
+        val targetRatio = maxOf(safeW, safeH).toFloat() / maxOf(1, minOf(safeW, safeH))
+
+        val pool = sizes.filter { it.width in 640..1920 && it.height in 480..1080 }
+            .ifEmpty { sizes.toList() }
+
+        return pool.minWithOrNull(
+            compareBy<Size> { size ->
+                val ratio = maxOf(size.width, size.height).toFloat() / maxOf(1, minOf(size.width, size.height))
+                abs(ratio - targetRatio)
+            }.thenByDescending { it.width * it.height }
+        ) ?: Size(1280, 720)
     }
 
     private fun startCameraThread() {
@@ -483,10 +536,14 @@ class SetupAnchorActivity : AppCompatActivity() {
     }
 
     private fun stopCamera2Fallback() {
+        runCatching { captureSession?.stopRepeating() }
         runCatching { captureSession?.close() }
         captureSession = null
         runCatching { cameraDevice?.close() }
         cameraDevice = null
+        runCatching { previewSurface?.release() }
+        previewSurface = null
+        runCatching { fallbackSurfaceTexture?.setOnFrameAvailableListener(null) }
         runCatching { fallbackSurfaceTexture?.release() }
         fallbackSurfaceTexture = null
         hasNewFallbackFrame.set(false)
@@ -499,13 +556,5 @@ class SetupAnchorActivity : AppCompatActivity() {
         cameraHandler = null
     }
 
-   override fun onPause() {
-        activeAnchor?.detach()
-        activeAnchor = null
-        sharedTextureId.set(-1)
-        stopCamera2Fallback()
-        stopCameraThread()
-        binding.glSetupSurface.onPause()
-        super.onPause()
-    }
-}
+    override fun onPause() {
+        isActivityActive
