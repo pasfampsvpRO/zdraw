@@ -17,6 +17,7 @@ import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.Log
 import android.util.Size
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -28,12 +29,9 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.google.ar.core.Anchor
-import com.google.ar.core.ArCoreApk
-import com.google.ar.core.Config
 import com.google.ar.core.Frame
 import com.google.ar.core.Plane
 import com.google.ar.core.TrackingState
-import com.google.ar.core.exceptions.UnavailableException
 import com.projeto.zdraw.ar.ArSessionManager
 import com.projeto.zdraw.ar.OverlayRenderer
 import com.projeto.zdraw.ar.SurfaceMode
@@ -44,6 +42,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class OverlayActivity : AppCompatActivity() {
 
     companion object {
+        private const val TAG = "ZDrawOverlay"
         const val EXTRA_IMAGE_URI = "extra_image_uri"
         const val EXTRA_IMAGE_NAME = "extra_image_name"
         const val EXTRA_SURFACE_MODE = "extra_surface_mode"
@@ -92,6 +91,7 @@ class OverlayActivity : AppCompatActivity() {
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var fallbackSurfaceTexture: SurfaceTexture? = null
+    private var previewSurface: Surface? = null
 
     private lateinit var gestureDetector: GestureDetector
 
@@ -137,7 +137,7 @@ class OverlayActivity : AppCompatActivity() {
                     runOnUiThread { attachTextureToArOrFallback() }
                 }
             },
-            onFrameStep = { stepFrame() }
+            onFrameStep = { stepFrame(isPrimaryEye = true) }
         ).apply {
             isRightEye = false
             overlayAlpha = initialOpacity
@@ -151,7 +151,7 @@ class OverlayActivity : AppCompatActivity() {
                     runOnUiThread { attachTextureToArOrFallback() }
                 }
             },
-            onFrameStep = { stepFrame() }
+            onFrameStep = { stepFrame(isPrimaryEye = false) }
         ).apply {
             isRightEye = true
             overlayAlpha = initialOpacity
@@ -182,17 +182,21 @@ class OverlayActivity : AppCompatActivity() {
         }
     }
 
-    private fun stepFrame() {
+    private fun stepFrame(isPrimaryEye: Boolean) {
         if (!isActivityActive) return
 
         synchronized(frameLock) {
+            if (!isPrimaryEye && arReady) return@synchronized
+
             val now = System.currentTimeMillis()
             if (now - lastUpdateMs < 16L) return@synchronized
             lastUpdateMs = now
 
             if (arReady) {
                 val session = arManager.session ?: return@synchronized
-                val frame = runCatching { session.update() }.getOrNull() ?: return@synchronized
+                val frame = runCatching { session.update() }
+                    .onFailure { Log.e(TAG, "session.update falhou", it) }
+                    .getOrNull() ?: return@synchronized
                 latestFrame = frame
 
                 val camera = frame.camera
@@ -227,10 +231,11 @@ class OverlayActivity : AppCompatActivity() {
                             cameraProjMatrix = projMatrix,
                             anchored = useAnchor
                         )
-                    }
+                    }.onFailure { Log.e(TAG, "Falha ao atualizar matrizes AR", it) }
                 }
             } else if (hasNewFallbackFrame.compareAndSet(true, false)) {
                 runCatching { fallbackSurfaceTexture?.updateTexImage() }
+                    .onFailure { Log.e(TAG, "updateTexImage falhou", it) }
             }
         }
     }
@@ -250,7 +255,7 @@ class OverlayActivity : AppCompatActivity() {
                 if (!arReady) {
                     Toast.makeText(
                         this@OverlayActivity,
-                        "Modo guia ativo — ajuste escala e opacidade antes do VR",
+                        "Modo guia Camera2 ativo — ajuste escala e opacidade",
                         Toast.LENGTH_SHORT
                     ).show()
                     return true
@@ -324,7 +329,7 @@ class OverlayActivity : AppCompatActivity() {
                         Toast.LENGTH_SHORT
                     ).show()
                 }
-            }
+            }.onFailure { Log.e(TAG, "Falha ao criar âncora", it) }
         }
     }
 
@@ -416,7 +421,7 @@ class OverlayActivity : AppCompatActivity() {
             findViewById<View>(vrButtonId)?.setOnClickListener {
                 isVrMode = !isVrMode
                 applyVrModeVisibility()
-                if (isVrMode) {
+                if (isVrMode && isActivityActive) {
                     binding.glSurfaceRight.onResume()
                 } else {
                     binding.glSurfaceRight.onPause()
@@ -439,7 +444,7 @@ class OverlayActivity : AppCompatActivity() {
             else -> "GUIA"
         }
         val lockLabel = if (isLocked) "TRAVADO" else "LIVRE"
-        val arLabel = if (arReady) "ARCore OK" else "Camera2"
+        val arLabel = if (arReady) "ARCore OK" else "Camera2 (ISO)"
         val trackLabel = if (arReady && !isTrackingHealthy) " | REPOSICIONE" else ""
         binding.tvOverlayInfo.text = "$viewLabel | $arLabel$trackLabel | $anchorLabel | $lockLabel | $imageName"
         binding.btnToggleLockOverlay.text = if (isLocked) "Desbloquear" else "Bloquear"
@@ -454,49 +459,20 @@ class OverlayActivity : AppCompatActivity() {
             binding.glSurfaceRight.onResume()
         }
 
+        // DIAGNÓSTICO TEMPORÁRIO: isola ARCore para testar estabilidade da câmera e do SBS
+        arReady = false
+        isTrackingHealthy = false
+
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
             != PackageManager.PERMISSION_GRANTED
         ) {
-            arReady = false
-            isTrackingHealthy = false
             updateInfoText()
             return
         }
 
-        arReady = false
-        isTrackingHealthy = false
-        try {
-            val installStatus = ArCoreApk.getInstance().requestInstall(this, true)
-            if (installStatus == ArCoreApk.InstallStatus.INSTALLED) {
-                val session = arManager.session ?: arManager.createSession()
-                val config = Config(session).apply {
-                    planeFindingMode = when (surfaceMode) {
-                        SurfaceMode.HORIZONTAL -> Config.PlaneFindingMode.HORIZONTAL
-                        SurfaceMode.VERTICAL -> Config.PlaneFindingMode.VERTICAL
-                    }
-                    updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
-                }
-                session.configure(config)
-                val texId = sharedTextureId.get()
-                if (texId > 0) {
-                    session.setCameraTextureName(texId)
-                }
-                session.resume()
-                arReady = true
-            }
-        } catch (_: UnavailableException) {
-            arReady = false
-        } catch (_: SecurityException) {
-            arReady = false
-        } catch (_: RuntimeException) {
-            arReady = false
-        }
-
-        if (!arReady) {
-            binding.ivOverlayLeft.visibility = View.VISIBLE
-            binding.ivOverlayRight.visibility = if (isVrMode) View.VISIBLE else View.GONE
-            startCamera2Fallback()
-        }
+        binding.ivOverlayLeft.visibility = View.VISIBLE
+        binding.ivOverlayRight.visibility = if (isVrMode) View.VISIBLE else View.GONE
+        startCamera2Fallback()
         updateInfoText()
     }
 
@@ -504,9 +480,7 @@ class OverlayActivity : AppCompatActivity() {
         val texId = sharedTextureId.get()
         if (texId <= 0 || !isActivityActive) return
 
-        if (arReady) {
-            runCatching { arManager.session?.setCameraTextureName(texId) }
-        } else if (cameraDevice == null && captureSession == null) {
+        if (!arReady && cameraDevice == null && captureSession == null) {
             startCamera2Fallback()
         }
     }
@@ -528,11 +502,14 @@ class OverlayActivity : AppCompatActivity() {
         val surfaceTexture = SurfaceTexture(texId).apply {
             setDefaultBufferSize(previewSize.width, previewSize.height)
             setOnFrameAvailableListener({
-                hasNewFallbackFrame.set(true)
+                if (isActivityActive) {
+                    hasNewFallbackFrame.set(true)
+                }
             }, cameraHandler)
         }
         fallbackSurfaceTexture = surfaceTexture
-        val previewSurface = Surface(surfaceTexture)
+        val surface = Surface(surfaceTexture)
+        previewSurface = surface
 
         runCatching {
             manager.openCamera(backCameraId, object : CameraDevice.StateCallback() {
@@ -543,11 +520,11 @@ class OverlayActivity : AppCompatActivity() {
                     }
                     cameraDevice = device
                     val requestBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                        addTarget(previewSurface)
+                        addTarget(surface)
                         set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                     }
                     device.createCaptureSession(
-                        listOf(previewSurface),
+                        listOf(surface),
                         object : CameraCaptureSession.StateCallback() {
                             override fun onConfigured(session: CameraCaptureSession) {
                                 if (!isActivityActive) {
@@ -560,7 +537,9 @@ class OverlayActivity : AppCompatActivity() {
                                 }
                             }
 
-                            override fun onConfigureFailed(session: CameraCaptureSession) = Unit
+                            override fun onConfigureFailed(session: CameraCaptureSession) {
+                                Log.e(TAG, "Falha ao configurar sessão Camera2")
+                            }
                         },
                         cameraHandler
                     )
@@ -572,11 +551,12 @@ class OverlayActivity : AppCompatActivity() {
                 }
 
                 override fun onError(device: CameraDevice, error: Int) {
+                    Log.e(TAG, "Erro Camera2: $error")
                     device.close()
                     cameraDevice = null
                 }
             }, cameraHandler)
-        }
+        }.onFailure { Log.e(TAG, "Falha ao abrir câmera", it) }
     }
 
     private fun choosePreviewSize(manager: CameraManager, cameraId: String): Size {
@@ -596,10 +576,14 @@ class OverlayActivity : AppCompatActivity() {
     }
 
     private fun stopCamera2Fallback() {
+        runCatching { captureSession?.stopRepeating() }
         runCatching { captureSession?.close() }
         captureSession = null
         runCatching { cameraDevice?.close() }
         cameraDevice = null
+        runCatching { previewSurface?.release() }
+        previewSurface = null
+        runCatching { fallbackSurfaceTexture?.setOnFrameAvailableListener(null) }
         runCatching { fallbackSurfaceTexture?.release() }
         fallbackSurfaceTexture = null
         hasNewFallbackFrame.set(false)
@@ -616,16 +600,17 @@ class OverlayActivity : AppCompatActivity() {
         isActivityActive = false
         arReady = false
         isTrackingHealthy = false
+        runCatching { arManager.session?.pause() }
         synchronized(frameLock) {
             latestFrame = null
             activeAnchor?.detach()
             activeAnchor = null
         }
-        sharedTextureId.set(-1)
-        stopCamera2Fallback()
-        stopCameraThread()
         binding.glSurfaceLeft.onPause()
         binding.glSurfaceRight.onPause()
+        stopCamera2Fallback()
+        stopCameraThread()
+        sharedTextureId.set(-1)
         super.onPause()
     }
 }
