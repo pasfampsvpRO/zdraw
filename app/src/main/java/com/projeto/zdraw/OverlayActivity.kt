@@ -30,6 +30,7 @@ import androidx.core.content.ContextCompat
 import com.google.ar.core.Anchor
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Config
+import com.google.ar.core.Frame
 import com.google.ar.core.Plane
 import com.google.ar.core.TrackingState
 import com.google.ar.core.exceptions.UnavailableException
@@ -63,9 +64,20 @@ class OverlayActivity : AppCompatActivity() {
     private var wasAnchoredInSetup: Boolean = false
     private var isLocked: Boolean = false
     private var isVrMode: Boolean = false
+
+    @Volatile
+    private var isActivityActive: Boolean = false
+
+    @Volatile
     private var arReady: Boolean = false
 
+    @Volatile
+    private var isTrackingHealthy: Boolean = false
+
     private var activeAnchor: Anchor? = null
+    private var hasAnchorMatrix: Boolean = false
+    private var latestFrame: Frame? = null
+
     private val anchorMatrix = FloatArray(16)
     private val viewMatrix = FloatArray(16)
     private val projMatrix = FloatArray(16)
@@ -171,6 +183,8 @@ class OverlayActivity : AppCompatActivity() {
     }
 
     private fun stepFrame() {
+        if (!isActivityActive) return
+
         synchronized(frameLock) {
             val now = System.currentTimeMillis()
             if (now - lastUpdateMs < 16L) return@synchronized
@@ -178,30 +192,40 @@ class OverlayActivity : AppCompatActivity() {
 
             if (arReady) {
                 val session = arManager.session ?: return@synchronized
-                runCatching {
-                    val frame = session.update()
-                    val camera = frame.camera
-                    if (camera.trackingState == TrackingState.TRACKING) {
+                val frame = runCatching { session.update() }.getOrNull() ?: return@synchronized
+                latestFrame = frame
+
+                val camera = frame.camera
+                val trackingOk = camera.trackingState == TrackingState.TRACKING
+                if (trackingOk != isTrackingHealthy) {
+                    isTrackingHealthy = trackingOk
+                    runOnUiThread { updateInfoText() }
+                }
+
+                if (trackingOk) {
+                    runCatching {
                         camera.getViewMatrix(viewMatrix, 0)
                         camera.getProjectionMatrix(projMatrix, 0, 0.1f, 100f)
 
                         val anchor = activeAnchor
-                        val anchored = anchor != null && anchor.trackingState == TrackingState.TRACKING
-                        if (anchored) {
+                        val anchoredNow = anchor != null && anchor.trackingState == TrackingState.TRACKING
+                        if (anchoredNow) {
                             anchor!!.pose.toMatrix(anchorMatrix, 0)
+                            hasAnchorMatrix = true
                         }
 
+                        val useAnchor = hasAnchorMatrix || wasAnchoredInSetup
                         leftRenderer.updateArMatrices(
-                            anchorModelMatrix = if (anchored) anchorMatrix else null,
+                            anchorModelMatrix = if (hasAnchorMatrix) anchorMatrix else null,
                             cameraViewMatrix = viewMatrix,
                             cameraProjMatrix = projMatrix,
-                            anchored = anchored
+                            anchored = useAnchor
                         )
                         rightRenderer.updateArMatrices(
-                            anchorModelMatrix = if (anchored) anchorMatrix else null,
+                            anchorModelMatrix = if (hasAnchorMatrix) anchorMatrix else null,
                             cameraViewMatrix = viewMatrix,
                             cameraProjMatrix = projMatrix,
-                            anchored = anchored
+                            anchored = useAnchor
                         )
                     }
                 }
@@ -245,12 +269,22 @@ class OverlayActivity : AppCompatActivity() {
     }
 
     private fun placeAnchorAt(screenX: Float, screenY: Float) {
-        val session = arManager.session ?: return
-        synchronized(frameLock) {
-            runCatching {
-                val frame = session.update()
-                if (frame.camera.trackingState != TrackingState.TRACKING) return@runCatching
+        if (!arReady || !isActivityActive) return
 
+        synchronized(frameLock) {
+            val frame = latestFrame ?: return
+            if (frame.camera.trackingState != TrackingState.TRACKING) {
+                runOnUiThread {
+                    Toast.makeText(
+                        this,
+                        "Aguarde o rastreamento do plano estabilizar",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                return
+            }
+
+            runCatching {
                 val hits = frame.hitTest(screenX, screenY)
                 val targetHit = hits.firstOrNull { hit ->
                     val trackable = hit.trackable
@@ -276,7 +310,10 @@ class OverlayActivity : AppCompatActivity() {
                 }
 
                 activeAnchor?.detach()
-                activeAnchor = targetHit.createAnchor()
+                val newAnchor = targetHit.createAnchor()
+                activeAnchor = newAnchor
+                newAnchor.pose.toMatrix(anchorMatrix, 0)
+                hasAnchorMatrix = true
                 wasAnchoredInSetup = true
 
                 runOnUiThread {
@@ -329,9 +366,12 @@ class OverlayActivity : AppCompatActivity() {
                 isLocked = true
                 Toast.makeText(this, "Escala e âncora travadas", Toast.LENGTH_SHORT).show()
             } else {
-                activeAnchor?.detach()
-                activeAnchor = null
-                wasAnchoredInSetup = false
+                synchronized(frameLock) {
+                    activeAnchor?.detach()
+                    activeAnchor = null
+                    hasAnchorMatrix = false
+                    wasAnchoredInSetup = false
+                }
                 arManager.unlockAnchor()
                 isLocked = false
                 leftRenderer.updateArMatrices(null, null, null, anchored = false)
@@ -395,17 +435,19 @@ class OverlayActivity : AppCompatActivity() {
         val viewLabel = if (isVrMode) "VR" else "AR"
         val anchorLabel = when {
             activeAnchor != null -> "ANCORADO"
-            wasAnchoredInSetup -> "PRÉ-ANCORADO"
+            hasAnchorMatrix || wasAnchoredInSetup -> "PRÉ-ANCORADO"
             else -> "GUIA"
         }
         val lockLabel = if (isLocked) "TRAVADO" else "LIVRE"
         val arLabel = if (arReady) "ARCore OK" else "Camera2"
-        binding.tvOverlayInfo.text = "$viewLabel | $arLabel | $anchorLabel | $lockLabel | $imageName"
+        val trackLabel = if (arReady && !isTrackingHealthy) " | REPOSICIONE" else ""
+        binding.tvOverlayInfo.text = "$viewLabel | $arLabel$trackLabel | $anchorLabel | $lockLabel | $imageName"
         binding.btnToggleLockOverlay.text = if (isLocked) "Desbloquear" else "Bloquear"
     }
 
     override fun onResume() {
         super.onResume()
+        isActivityActive = true
         startCameraThread()
         binding.glSurfaceLeft.onResume()
         if (isVrMode) {
@@ -416,11 +458,13 @@ class OverlayActivity : AppCompatActivity() {
             != PackageManager.PERMISSION_GRANTED
         ) {
             arReady = false
+            isTrackingHealthy = false
             updateInfoText()
             return
         }
 
         arReady = false
+        isTrackingHealthy = false
         try {
             val installStatus = ArCoreApk.getInstance().requestInstall(this, true)
             if (installStatus == ArCoreApk.InstallStatus.INSTALLED) {
@@ -458,7 +502,7 @@ class OverlayActivity : AppCompatActivity() {
 
     private fun attachTextureToArOrFallback() {
         val texId = sharedTextureId.get()
-        if (texId <= 0) return
+        if (texId <= 0 || !isActivityActive) return
 
         if (arReady) {
             runCatching { arManager.session?.setCameraTextureName(texId) }
@@ -469,7 +513,7 @@ class OverlayActivity : AppCompatActivity() {
 
     private fun startCamera2Fallback() {
         val texId = sharedTextureId.get()
-        if (texId <= 0 || cameraDevice != null) return
+        if (texId <= 0 || cameraDevice != null || !isActivityActive) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
             != PackageManager.PERMISSION_GRANTED
         ) return
@@ -493,6 +537,10 @@ class OverlayActivity : AppCompatActivity() {
         runCatching {
             manager.openCamera(backCameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(device: CameraDevice) {
+                    if (!isActivityActive) {
+                        device.close()
+                        return
+                    }
                     cameraDevice = device
                     val requestBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                         addTarget(previewSurface)
@@ -502,6 +550,10 @@ class OverlayActivity : AppCompatActivity() {
                         listOf(previewSurface),
                         object : CameraCaptureSession.StateCallback() {
                             override fun onConfigured(session: CameraCaptureSession) {
+                                if (!isActivityActive) {
+                                    session.close()
+                                    return
+                                }
                                 captureSession = session
                                 runCatching {
                                     session.setRepeatingRequest(requestBuilder.build(), null, cameraHandler)
@@ -561,8 +613,14 @@ class OverlayActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
-        activeAnchor?.detach()
-        activeAnchor = null
+        isActivityActive = false
+        arReady = false
+        isTrackingHealthy = false
+        synchronized(frameLock) {
+            latestFrame = null
+            activeAnchor?.detach()
+            activeAnchor = null
+        }
         sharedTextureId.set(-1)
         stopCamera2Fallback()
         stopCameraThread()
