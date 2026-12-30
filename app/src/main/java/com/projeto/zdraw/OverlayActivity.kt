@@ -492,13 +492,75 @@ class OverlayActivity : AppCompatActivity() {
 
         runCatching {
             manager.openCamera(backCameraId, object : CameraDevice.StateCallback() {
-                override fun onOpened(device: CameraDevice) {
-                    cameraDevice = device
-                    val requestBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                        addTarget(previewSurface)
-                        set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-                    }
-                    device.createCaptureSession(
-                        listOf(previewSurface),
+                override fun onConfigured(session: CameraCaptureSession) {
+                                captureSession = session
+                                runCatching {
+                                    session.setRepeatingRequest(requestBuilder.build(), null, cameraHandler)
+                                }
+                            }
+
+                            override fun onConfigureFailed(session: CameraCaptureSession) = Unit
+                        },
+                        cameraHandler
+                    )
+                }
+
+                override fun onDisconnected(device: CameraDevice) {
+                    device.close()
+                    cameraDevice = null
+                }
+
+                override fun onError(device: CameraDevice, error: Int) {
+                    device.close()
+                    cameraDevice = null
+                }
+            }, cameraHandler)
+        }
+    }
+
+    private fun choosePreviewSize(manager: CameraManager, cameraId: String): Size {
+        val chars = manager.getCameraCharacteristics(cameraId)
+        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val sizes = map?.getOutputSizes(SurfaceTexture::class.java)
+            ?: map?.getOutputSizes(ImageFormat.YUV_420_888)
+        return sizes?.firstOrNull { it.width in 1280..1920 && it.height in 720..1080 }
+            ?: sizes?.firstOrNull()
+            ?: Size(1280, 720)
+    }
+
+    private fun startCameraThread() {
+        if (cameraThread != null) return
+        cameraThread = HandlerThread("ZDrawOverlayCam").also { it.start() }
+        cameraHandler = Handler(cameraThread!!.looper)
+    }
+
+    private fun stopCamera2Fallback() {
+        runCatching { captureSession?.close() }
+        captureSession = null
+        runCatching { cameraDevice?.close() }
+        cameraDevice = null
+        runCatching { fallbackSurfaceTexture?.release() }
+        fallbackSurfaceTexture = null
+        hasNewFallbackFrame.set(false)
+    }
+
+    private fun stopCameraThread() {
+        cameraThread?.quitSafely()
+        runCatching { cameraThread?.join(500) }
+        cameraThread = null
+        cameraHandler = null
+    }
+
+    override fun onPause() {
+        activeAnchor?.detach()
+        activeAnchor = null
+        sharedTextureId.set(-1)
+        stopCamera2Fallback()
+        stopCameraThread()
+        binding.glSurfaceLeft.onPause()
+        binding.glSurfaceRight.onPause()
+        super.onPause()
+    }
+}
                         object : CameraCaptureSession.StateCallback() {
                             overr
