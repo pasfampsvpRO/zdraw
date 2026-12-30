@@ -499,8 +499,13 @@ class SetupAnchorActivity : AppCompatActivity() {
         cameraHandler = null
     }
 
-    override fun onPause() {
+   override fun onPause() {
         activeAnchor?.detach()
         activeAnchor = null
         sharedTextureId.set(-1)
         stopCamera2Fallback()
+        stopCameraThread()
+        binding.glSetupSurface.onPause()
+        super.onPause()
+    }
+}
