@@ -21,26 +21,41 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|start"
-        android:layout_margin="12dp"
+        android:layout_margin="10dp"
         android:background="#99000000"
-        android:paddingHorizontal="10dp"
-        android:paddingVertical="6dp"
+        android:paddingHorizontal="8dp"
+        android:paddingVertical="4dp"
         android:textColor="#FFFFFF"
-        android:textSize="12sp" />
+        android:textSize="11sp" />
+
+    <Button
+        android:id="@+id/btnTogglePanel"
+        android:layout_width="wrap_content"
+        android:layout_height="36dp"
+        android:layout_gravity="top|end"
+        android:layout_margin="10dp"
+        android:backgroundTint="#CC1C1C1C"
+        android:insetTop="0dp"
+        android:insetBottom="0dp"
+        android:paddingHorizontal="10dp"
+        android:text="Menu"
+        android:textColor="#FFFFFF"
+        android:textSize="11sp" />
 
     <ScrollView
         android:id="@+id/panelControls"
-        android:layout_width="240dp"
+        android:layout_width="184dp"
         android:layout_height="match_parent"
         android:layout_gravity="end"
-        android:background="#B3121212"
-        android:fillViewport="true">
+        android:background="#A6121212"
+        android:fillViewport="true"
+        android:paddingTop="52dp">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:padding="10dp">
+            android:padding="8dp">
 
             <TextView
                 android:id="@+id/tvScaleLabel"
@@ -48,7 +63,7 @@
                 android:layout_height="wrap_content"
                 android:text="Escala: 100%"
                 android:textColor="#FFFFFF"
-                android:textSize="12sp" />
+                android:textSize="11sp" />
 
             <SeekBar
                 android:id="@+id/seekSetupScale"
@@ -60,10 +75,10 @@
                 android:id="@+id/tvOpacityLabel"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="6dp"
                 android:text="Opacidade: 45%"
                 android:textColor="#FFFFFF"
-                android:textSize="12sp" />
+                android:textSize="11sp" />
 
             <SeekBar
                 android:id="@+id/seekSetupOpacity"
@@ -74,23 +89,32 @@
             <Button
                 android:id="@+id/btnToggleAnchorLock"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="Ancorar / Travar" />
+                android:layout_height="38dp"
+                android:layout_marginTop="8dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="Ancorar / Travar"
+                android:textSize="11sp" />
 
             <Button
                 android:id="@+id/btnOpenArSbs"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_height="38dp"
                 android:layout_marginTop="6dp"
-                android:text="Abrir AR / SBS" />
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="Abrir AR / SBS"
+                android:textSize="11sp" />
 
             <Button
                 android:id="@+id/btnBackMain"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_height="38dp"
                 android:layout_marginTop="6dp"
-                android:text="Voltar" />
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="Voltar"
+                android:textSize="11sp" />
         </LinearLayout>
     </ScrollView>
 </FrameLayout>
