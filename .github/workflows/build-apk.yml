@@ -36,6 +36,7 @@ jobs:
           chmod +x ./gradlew
 
       - name: Build Debug APK
+        find app -name "activity_main.xml" -print -exec sed -n '25,36p' {} +
         run: ./gradlew assembleDebug --no-daemon --rerun-tasks
 
       - name: Upload APK
