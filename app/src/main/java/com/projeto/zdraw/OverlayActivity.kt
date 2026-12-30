@@ -492,7 +492,16 @@ class OverlayActivity : AppCompatActivity() {
 
         runCatching {
             manager.openCamera(backCameraId, object : CameraDevice.StateCallback() {
-                override fun onConfigured(session: CameraCaptureSession) {
+                override fun onOpened(device: CameraDevice) {
+                    cameraDevice = device
+                    val requestBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                        addTarget(previewSurface)
+                        set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                    }
+                    device.createCaptureSession(
+                        listOf(previewSurface),
+                        object : CameraCaptureSession.StateCallback() {
+                            override fun onConfigured(session: CameraCaptureSession) {
                                 captureSession = session
                                 runCatching {
                                     session.setRepeatingRequest(requestBuilder.build(), null, cameraHandler)
@@ -562,5 +571,3 @@ class OverlayActivity : AppCompatActivity() {
         super.onPause()
     }
 }
-                        object : CameraCaptureSession.StateCallback() {
-                            overr
