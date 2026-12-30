@@ -38,6 +38,7 @@ import com.projeto.zdraw.ar.SurfaceMode
 import com.projeto.zdraw.databinding.ActivityOverlayBinding
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 
 class OverlayActivity : AppCompatActivity() {
 
@@ -170,7 +171,7 @@ class OverlayActivity : AppCompatActivity() {
             setEGLContextClientVersion(2)
             preserveEGLContextOnPause = true
             setRenderer(rightRenderer)
-            renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+            renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
         }
     }
 
@@ -236,6 +237,9 @@ class OverlayActivity : AppCompatActivity() {
             } else if (hasNewFallbackFrame.compareAndSet(true, false)) {
                 runCatching { fallbackSurfaceTexture?.updateTexImage() }
                     .onFailure { Log.e(TAG, "updateTexImage falhou", it) }
+                if (isVrMode) {
+                    binding.glSurfaceRight.requestRender()
+                }
             }
         }
     }
@@ -265,8 +269,11 @@ class OverlayActivity : AppCompatActivity() {
             }
         })
 
-        val touchListener = View.OnTouchListener { _, event ->
+        val touchListener = View.OnTouchListener { view, event ->
             gestureDetector.onTouchEvent(event)
+            if (event.action == MotionEvent.ACTION_UP) {
+                view.performClick()
+            }
             true
         }
         binding.glSurfaceLeft.setOnTouchListener(touchListener)
@@ -423,6 +430,7 @@ class OverlayActivity : AppCompatActivity() {
                 applyVrModeVisibility()
                 if (isVrMode && isActivityActive) {
                     binding.glSurfaceRight.onResume()
+                    binding.glSurfaceRight.requestRender()
                 } else {
                     binding.glSurfaceRight.onPause()
                 }
@@ -485,6 +493,20 @@ class OverlayActivity : AppCompatActivity() {
         }
     }
 
+    private fun selectMainBackCameraId(manager: CameraManager): String? {
+        val backIds = manager.cameraIdList.filter { id ->
+            val chars = manager.getCameraCharacteristics(id)
+            chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+        }
+        if (backIds.isEmpty()) return null
+
+        return backIds.minByOrNull { id ->
+            val chars = manager.getCameraCharacteristics(id)
+            val focals = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+            focals?.minOrNull() ?: Float.MAX_VALUE
+        }
+    }
+
     private fun startCamera2Fallback() {
         val texId = sharedTextureId.get()
         if (texId <= 0 || cameraDevice != null || !isActivityActive) return
@@ -493,10 +515,7 @@ class OverlayActivity : AppCompatActivity() {
         ) return
 
         val manager = getSystemService(CameraManager::class.java) ?: return
-        val backCameraId = manager.cameraIdList.firstOrNull { id ->
-            val chars = manager.getCameraCharacteristics(id)
-            chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
-        } ?: manager.cameraIdList.firstOrNull() ?: return
+        val backCameraId = selectMainBackCameraId(manager) ?: manager.cameraIdList.firstOrNull() ?: return
 
         val previewSize = choosePreviewSize(manager, backCameraId)
         val surfaceTexture = SurfaceTexture(texId).apply {
@@ -564,9 +583,25 @@ class OverlayActivity : AppCompatActivity() {
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         val sizes = map?.getOutputSizes(SurfaceTexture::class.java)
             ?: map?.getOutputSizes(ImageFormat.YUV_420_888)
-        return sizes?.firstOrNull { it.width in 1280..1920 && it.height in 720..1080 }
-            ?: sizes?.firstOrNull()
-            ?: Size(1280, 720)
+            ?: return Size(1280, 720)
+
+        val viewW = binding.glSurfaceLeft.width.takeIf { it > 0 } ?: 1080
+        val viewH = binding.glSurfaceLeft.height.takeIf { it > 0 } ?: 1920
+        val targetRatio = if (viewW > viewH) viewW.toFloat() / viewH else viewH.toFloat() / viewW
+
+        val reasonableSizes = sizes.filter { it.width in 640..1920 && it.height in 480..1080 }
+        val pool = reasonableSizes.ifEmpty { sizes.toList() }
+
+        return pool.minWithOrNull(
+            compareBy<Size> { size ->
+                val ratio = if (size.width > size.height) {
+                    size.width.toFloat() / size.height
+                } else {
+                    size.height.toFloat() / size.width
+                }
+                abs(ratio - targetRatio)
+            }.thenByDescending { it.width * it.height }
+        ) ?: Size(1280, 720)
     }
 
     private fun startCameraThread() {
